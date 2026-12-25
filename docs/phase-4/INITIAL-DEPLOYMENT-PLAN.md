@@ -1065,3 +1065,39 @@ Its estimate is to be produced when the format is decided.
 - Exports are copies. They do not allow any record in the system to be deleted early, and they do not shorten any legally required retention period for employment records.
 - This plan does not assume specific legal retention periods. IOK confirms them, for P4-R1 (D-I10).
 - Permanent deletion stays limited to never-used records (§8).
+
+## 14. Manual exploratory UAT (Owner, MacBook, 2026-12-25) and post-launch backlog
+
+**Scope and result.** The Owner ran exploratory UAT on the local synthetic stack (`tools/manual-uat-stack`, commit `8a9a134`, `main` `f677c0d`) and concluded it: the application meets the initial operational needs. No further comprehensive manual UAT cycle before launch (Owner direction).
+
+| Workflow                                                         | Manual UAT status                            |
+| ---------------------------------------------------------------- | -------------------------------------------- |
+| Owner authentication and MFA                                     | Functional (Owner)                           |
+| Workforce directory, search and filters                          | Functional (Owner)                           |
+| Employee creation and editing                                    | Functional (Owner)                           |
+| Engagements, Program assignments and supervisors                 | Functional (Owner)                           |
+| Work contacts                                                    | Functional (Owner)                           |
+| User account creation and linking                                | Functional (Owner)                           |
+| Attendance credential issuance                                   | Functional (Owner)                           |
+| Employee history                                                 | Functional (Owner)                           |
+| Deactivation and reactivation                                    | Functional (Owner)                           |
+| Organization management                                          | Functional (Owner)                           |
+| Scheduling                                                       | Partially reviewed; **not** passed manually  |
+| Attendance, kiosk, timesheets, approvals, role-based permissions | **Not manually tested**; not passed manually |
+
+The untested workflows rely on their automated suites and on the deployment acceptance (synthetic walkthrough, D-1 to D-16, physical tablet checks T1–T12). They are not recorded as manually passed.
+
+**Finding requiring a change before production:** employee ID requirement (permanent, manually assigned, 5–10 digits, used with the PIN at the kiosk). Tracked separately; proposal pending Owner approval.
+
+**Post-launch backlog (deferred; not discarded):**
+
+| #   | Item                                                                                                                                  | Source                 | Class                      |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | -------------------------- |
+| BL1 | Dashboard wording                                                                                                                     | Owner UAT              | Usability                  |
+| BL2 | Employee profile layout                                                                                                               | Owner UAT              | Usability                  |
+| BL3 | Employee history descriptions                                                                                                         | Owner UAT              | Usability                  |
+| BL4 | Direct account invitation from the employee profile                                                                                   | Owner UAT              | Usability                  |
+| BL5 | `uat.sh stop` on macOS left processes running; a second stop was needed                                                               | Owner UAT              | UAT tooling (non-blocking) |
+| BL6 | The web app treats any failed `/auth/me` (including 429 and 5xx) as signed out and shows the sign-in page instead of an error         | UAT stack verification | Minor bug                  |
+| BL7 | Punches a few minutes outside a duty are flagged unscheduled (and ambiguous for multi-assignment staff); flags do not block           | UAT stack verification | Usability                  |
+| BL8 | The global API limit is 300 requests/minute per client IP; staff and both tablets behind one IOK IP share it. Check on the deployment | UAT stack verification | Deployment check           |
