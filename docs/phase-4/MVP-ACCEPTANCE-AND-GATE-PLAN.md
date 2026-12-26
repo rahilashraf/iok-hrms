@@ -92,17 +92,17 @@ One workflow can carry several classifications. GATE applies to **every** row fo
 
 ### B. Employee onboarding (synthetic identities)
 
-| Step                                    | Who                                                             | Owner or database intervention?                                                                                                                                                |
-| --------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| First Owner                             | Operator                                                        | **Yes, once.** CLI `bootstrap-owner` in a Railway shell (by design; no HTTP endpoint). This is not SQL. A second Owner is invited through the UI (decision Q4)                 |
-| Create the Person                       | Admin or Owner                                                  | No                                                                                                                                                                             |
-| Invite, activate, enrol MFA             | Admin or Owner issues the invitation; the employee activates it | No. The link is handed over manually (no email delivery). Privileged accounts must enrol TOTP                                                                                  |
-| Link the account to the Person          | **Owner** or a custom role with `workforce.read_protected`      | Owner intervention unless a custom HR role is created (§9 E6)                                                                                                                  |
-| Engagement, program, position, location | Admin or Owner                                                  | No                                                                                                                                                                             |
-| Permissions                             | Admin or Owner                                                  | No. Invitations grant only ORGANIZATION or SELF roles; PROGRAM and supervisor grants are added after activation                                                                |
-| Attendance number and PIN               | Admin or Owner (`attendance.manage_pins`)                       | No. The PIN is shown once. The employee can also set their own PIN with password and TOTP. The attendance number is the permanent employee ID (§9 E9, decided; EMPLOYEE-ID.md) |
-| Ordinary profile edits                  | Admin or Owner                                                  | No                                                                                                                                                                             |
-| Protected details, minors' records      | **Owner** or a custom role                                      | Owner intervention. The built-in Admin lacks `read_protected` and `read_minors`                                                                                                |
+| Step                                    | Who                                                             | Owner or database intervention?                                                                                                                                                                                                             |
+| --------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| First Owner                             | Operator                                                        | **Yes, once.** CLI `bootstrap-owner` in a Railway shell (by design; no HTTP endpoint). This is not SQL. A second Owner can be invited through the UI (decision Q4); optional and deferred under the single-administrator model (2026-12-25) |
+| Create the Person                       | Admin or Owner                                                  | No                                                                                                                                                                                                                                          |
+| Invite, activate, enrol MFA             | Admin or Owner issues the invitation; the employee activates it | No. The link is handed over manually (no email delivery). Privileged accounts must enrol TOTP                                                                                                                                               |
+| Link the account to the Person          | **Owner** or a custom role with `workforce.read_protected`      | Owner intervention unless a custom HR role is created (§9 E6)                                                                                                                                                                               |
+| Engagement, program, position, location | Admin or Owner                                                  | No                                                                                                                                                                                                                                          |
+| Permissions                             | Admin or Owner                                                  | No. Invitations grant only ORGANIZATION or SELF roles; PROGRAM and supervisor grants are added after activation                                                                                                                             |
+| Attendance number and PIN               | Admin or Owner (`attendance.manage_pins`)                       | No. The PIN is shown once. The employee can also set their own PIN with password and TOTP. The attendance number is the permanent employee ID (§9 E9, decided; EMPLOYEE-ID.md)                                                              |
+| Ordinary profile edits                  | Admin or Owner                                                  | No                                                                                                                                                                                                                                          |
+| Protected details, minors' records      | **Owner** or a custom role                                      | Owner intervention. The built-in Admin lacks `read_protected` and `read_minors`                                                                                                                                                             |
 
 **No step after the first Owner bootstrap needs database access.**
 
@@ -160,7 +160,7 @@ Operational notes:
 | Tablet offline, or the kiosk says "Not recorded" | Paper sign-in sheet at the location. Manual entries from the sheet the same or next day (no offline submission, P4-D8)                                        |
 | Tablet lost or stolen                            | Revoke at once. Register and enrol a replacement. Rotation is not supported                                                                                   |
 | Every capture flagged `NETWORK_UNEXPECTED`       | Suspected D-4 or egress-IP misconfiguration. Captures are still recorded. Escalate to the operator; do not change networks ad hoc                             |
-| An administrator's own time                      | Recorded by a second administrator (self-entry refused)                                                                                                       |
+| An administrator's own time                      | Recorded by a second administrator (self-entry refused). Sole Owner (2026-12-25): does not take part in attendance (O-SA2); procedural rule C-SA5             |
 | Derivation pending for hours                     | Check the job status; escalate to the operator (§7 worker monitoring)                                                                                         |
 
 ## 4. Evidence matrix and the proposed acceptance test
@@ -331,8 +331,11 @@ For each gate:
 
 1. **Two meanings of "D-10".** The TF3 tracker cites "D-10", which is the Batch 4.6-min B **design** decision D-10. DEPLOYMENT checklist D-10 is the backup drill, and the database-roles check is **D-14**.
 2. **The checklist range in DEPLOYMENT §5 step 6.** It says "Run checklist §8 (D-1 to D-12)", but the checklist now runs to D-16.
+3. **Two meanings of "D-5" and "D-7".** In §5.4 they are DEPLOYMENT checklist items (web reachable only through the edge; CSRF and Origin). The Phase 3 production controls with the same names are different: D-5 is the audit of cross-Program BUSY disclosures and D-7 is the overlaps-page query fix, both approved "before production" (OPEN-DECISIONS §2; phase-3 BATCH-3.8D-NOTES). This plan does not list those Phase 3 controls or P38C-L2 in its gate register; INITIAL-DEPLOYMENT-PLAN.md §4 and §5.3 do.
 
-Both should be clarified in the pilot runbook PR.
+Items 1 and 2 should be clarified in the pilot runbook PR.
+
+Item 2 is corrected in DEPLOYMENT §5 (2026-12-24). The initial operational deployment is planned in INITIAL-DEPLOYMENT-PLAN.md (proposed; OPEN-DECISIONS §0an).
 
 ### 5.5 Other operational and security items
 
@@ -460,7 +463,7 @@ Each stage needs its own Owner authorization. Nothing below is authorized by thi
 
 - [ ] Deployment authorization and budget (E4).
 - [ ] Two roles from the first migration (TF3 b, D-14). Provider backups or PITR on. MFA key and `KIOSK_PIN_PEPPER` escrowed separately from dumps.
-- [ ] First Owner by CLI bootstrap; second Owner invited (D-11).
+- [ ] First Owner by CLI bootstrap (D-11). A second Owner is optional and deferred (single-administrator model, 2026-12-25); recovery prevention per BACKUP-RECOVERY §6a (a) done instead.
 - [ ] D-1 to D-16 recorded with date and operator. `WEB_TRUSTED_PROXY_HOPS=0` until D-4 passes.
 - [ ] One restore drill of the deployed database with attendance tables (D-10), timed against the RPO and RTO (E10).
 - [ ] Optional diagnostic: the presence and derivation specs against the deployment's database latency. This is not acceptance.
@@ -495,6 +498,8 @@ Each stage needs its own Owner authorization. Nothing below is authorized by thi
 ## 9. Owner decisions (deliverable E)
 
 Only unresolved items are listed. Each item gives a recommendation and the consequence.
+
+**Status 2026-12-25 (Owner decision package approvals; DECISIONS.md, OPEN-DECISIONS §0ao):** E8 (TF6 option A for the initial deployment), E10 (RPO 24 h, RTO 4 h, verified by the recovery drill) and E11 (TF5 procedure approved, not applicable at launch) are **decided**. E9 was decided by ID-1 (the attendance number is the employee ID). E2 and E5 were decided earlier. E6 was decided by item 18 (OPEN-DECISIONS §0ap). In §5, TF1 and TF2 are closed by Owner decision, TF4 is deferred with a recorded residual risk, and the P4-R1 interim statement and the P4-R3 sign-off for the initial scope (adults, TIMED only, no minors or volunteers in attendance) are approved. **None of these is a completed technical verification, and no gate is passed by them**: TF3 still needs D-14 on the deployment (PR #83 merged), and P4-R2, P4-R4 (initial part) and P4-R5 stay Open until their evidence exists.
 
 | #   | Decision                                                                                         | Recommendation                                                                                                                                                                                                                                            | Consequence                                                                                                                                                      |
 | --- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |

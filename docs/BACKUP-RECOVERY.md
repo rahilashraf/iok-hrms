@@ -445,7 +445,8 @@ These are proposals, to be approved by IOK. They are not commitments.
 
 - **Create** with `openssl rand -base64 32`. Production refuses the published test keys.
 - **Escrow [operator].** Keep two offline copies (for example sealed paper in two separate
-  locked locations, or a hardware-backed password vault with two administrators). Keep them
+  locked locations, or a hardware-backed password vault; with the single-administrator
+  model (2026-12-25), one copy can be sealed with an IOK officer, see §6a). Keep them
   **separate from database backups**: someone holding both a dump and the key could decrypt
   every TOTP secret.
 - **Rotation.** Set the new key as `MFA_ENCRYPTION_KEY` and move the old one to
@@ -462,15 +463,15 @@ These are proposals, to be approved by IOK. They are not commitments.
 
 ## 5. Incident procedures
 
-| Situation                                                 | Procedure                                                                                                                                                                                                                                                              | Status                              |
-| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| **Lost database credentials**                             | Rotate the database password in the provider, update `DATABASE_URL` in Railway, redeploy `api`. Review the audit log and the provider's access logs for misuse.                                                                                                        | Needs approval [operator]           |
-| **Leaked database credentials**                           | As above, immediately. Revoke all sessions (`UPDATE sessions SET revoked_at = now(), revoked_reason = 'ADMIN_REVOKED' WHERE revoked_at IS NULL`, by an operator, then audit-noted). Consider rotating the MFA key if a dump may have leaked.                           | Needs approval [operator]           |
-| **Database corruption**                                   | Stop `api`. Restore the newest good backup into a new database (§3), verify, switch over. Do not attempt in-place repair of audit rows; they are append-only by design.                                                                                                | Implemented (restore) + [operator]  |
-| **A person loses Google Authenticator**                   | Sign in with a recovery code, then re-enroll. If they have no codes left, a **second administrator** with control of the account resets their MFA (`POST /users/:id/mfa/reset`, reason required). The same administrator cannot also reset their password within 24 h. | Implemented                         |
-| **An Owner loses Google Authenticator**                   | As above. Another Owner performs the reset; only an Owner controls an Owner.                                                                                                                                                                                           | Implemented (needs ≥ 2 Owners)      |
-| **The sole Owner loses authenticator and recovery codes** | No in-app recovery. **Emergency Owner recovery is deferred** (decision Q4, [`MFA.md`](MFA.md)); there is deliberately no bypass. Prevention: keep at least two Owners, and keep each Owner's recovery codes in a safe.                                                 | Deferred; prevention is required    |
-| **A deployment applied a bad migration**                  | Roll back code (§9 of [`DEPLOYMENT.md`](DEPLOYMENT.md)). Migrations are forward-only: fix forward with a reviewed migration, or restore the pre-release backup and accept losing changes made since.                                                                   | Implemented (backup before release) |
+| Situation                                                 | Procedure                                                                                                                                                                                                                                                                                                                      | Status                              |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |
+| **Lost database credentials**                             | Rotate the database password in the provider, update `DATABASE_URL` in Railway, redeploy `api`. Review the audit log and the provider's access logs for misuse.                                                                                                                                                                | Needs approval [operator]           |
+| **Leaked database credentials**                           | As above, immediately. Revoke all sessions (`UPDATE sessions SET revoked_at = now(), revoked_reason = 'ADMIN_REVOKED' WHERE revoked_at IS NULL`, by an operator, then audit-noted). Consider rotating the MFA key if a dump may have leaked.                                                                                   | Needs approval [operator]           |
+| **Database corruption**                                   | Stop `api`. Restore the newest good backup into a new database (§3), verify, switch over. Do not attempt in-place repair of audit rows; they are append-only by design.                                                                                                                                                        | Implemented (restore) + [operator]  |
+| **A person loses Google Authenticator**                   | Sign in with a recovery code, then re-enroll. If they have no codes left, a **second administrator** with control of the account resets their MFA (`POST /users/:id/mfa/reset`, reason required). The same administrator cannot also reset their password within 24 h.                                                         | Implemented                         |
+| **An Owner loses Google Authenticator**                   | With two or more Owners: as above; another Owner performs the reset (only an Owner controls an Owner). With a sole Owner (the approved model, 2026-12-25): see §6a (b).                                                                                                                                                        | Implemented (needs ≥ 2 Owners); §6a |
+| **The sole Owner loses authenticator and recovery codes** | No in-app recovery; deliberately no bypass. Prevention is mandatory before go-live (§6a (a)); the database break-glass procedure is §6a (d) (required before go-live, O-SA1; documented and rehearsed locally on synthetic data (docs/phase-4/BREAK-GLASS-REHEARSAL.md); production confirmation at the first recovery drill). | Proposed; prevention is required    |
+| **A deployment applied a bad migration**                  | Roll back code (§9 of [`DEPLOYMENT.md`](DEPLOYMENT.md)). Migrations are forward-only: fix forward with a reviewed migration, or restore the pre-release backup and accept losing changes made since.                                                                                                                           | Implemented (backup before release) |
 
 ## 6. Owner account recovery: limitations
 
@@ -478,10 +479,143 @@ These are proposals, to be approved by IOK. They are not commitments.
   someone without an authenticated, authorized Owner. The bootstrap command works **only
   while no active Owner exists**. It cannot be used to take over a running installation.
 - **If every Owner is unusable**, recovery requires a deliberate, audited, operator-run database
-  procedure with two people present. IOK must design and approve it before go-live, and it
-  must record an audit event. It is not implemented, by decision.
+  procedure. The earlier wording required two people present; the Owner's single-administrator
+  decision (2026-12-25, `docs/DECISIONS.md`) replaces it with §6a.
 - **Prevention is the control.**
-  - Keep two or more Owners, each with Google Authenticator and printed recovery codes in a
+  - Keep two or more Owners where staffing allows (with the approved sole Owner, §6a (a) is mandatory), each with Google Authenticator and printed recovery codes in a
     safe.
   - Escrow the MFA key (§4).
   - Rehearse §3 quarterly.
+
+## 6a. Single-Owner recovery (Owner decision 2026-12-25)
+
+IOK has one Owner and administrator (Rahil Ashraf). Facts this procedure rests on (code on `main`):
+
+- Only an Owner controls an Owner, and never their own account: nobody can reset the sole Owner's password or MFA in the application (`identity/account-control.ts`, `own_account`). There is no self-service "forgot password".
+- An Owner cannot turn MFA off (`mfa-policy.ts`; `POST /auth/mfa/disable` answers `409`).
+- One active authenticator per account (`totp_credentials_one_active_idx`). **Replacing the authenticator and regenerating recovery codes both require a current code from the existing authenticator** (`mfa.service.ts` `startSessionEnrollment`, `regenerateRecoveryCodes`). A recovery code signs you in but cannot by itself re-establish MFA.
+- Sign-in failures lock progressively and the lock always expires: 5 failures, then 60 s doubling to at most 1,800 s (`LOGIN_LOCKOUT_THRESHOLD`, `LOGIN_LOCKOUT_BASE_SECONDS`, `LOGIN_LOCKOUT_MAX_SECONDS`). MFA failures share this budget. There is no unlock command.
+- The CLI has no break-glass, unlock, password-reset or MFA-reset command (`apps/api/src/cli/iok-cli.ts`); `bootstrap-owner` works only while no active Owner exists.
+- Kiosk attendance does not depend on the Owner account: employees keep clocking in while the Owner is locked out.
+
+### (a) Prevention: mandatory before go-live
+
+1. The Owner password is unique and stored in a password manager.
+2. MFA is enrolled. **At enrollment, the same authenticator secret is also added to a second device** (a second phone or a password manager with TOTP support), kept separately and secured. One credential, two copies: losing one phone then loses nothing. This is the control that matters most, because a recovery code cannot re-enroll MFA.
+3. The 10 recovery codes are printed and stored in two separate secure physical places. One copy is in a sealed envelope held by an IOK officer (for example the board chair or treasurer), who gets no system access; the envelope is checked unopened at the quarterly sign-off.
+4. The MFA encryption key is escrowed (§4), separately from database backups.
+5. After any use of a recovery code, the Owner regenerates the codes (`POST /auth/mfa/recovery-codes`, needs a current authenticator code) and replaces both stored copies.
+
+### (b) Lost phone, backup device or recovery codes available
+
+- **Backup device available:** sign in with it. Then replace the authenticator (`POST /auth/mfa/enrollment` with the current password and a code from the backup device, then `POST /auth/mfa/enrollment/confirm`), adding the new secret to a new backup device again, and store the new recovery codes in both places.
+- **Only recovery codes available:** sign in with a code (`POST /auth/mfa/challenge/recover`). Each code works once, so this gives at most 10 sign-ins; it **cannot** re-enroll MFA. Use (d) before the codes run out, or invite a second Owner who then resets the MFA (`POST /users/:id/mfa/reset`).
+
+### (c) Locked out by failed sign-ins
+
+Wait: the lock expires (at most 30 minutes). Do not retry rapidly; each further failure doubles the wait up to the maximum. Nobody can unlock it earlier, by design.
+
+### (d) Forgotten password, or authenticator, backup device and codes all lost: database break-glass
+
+**Status:** procedure v1, rehearsed on a synthetic local database on 2026-12-25 (O-SA1; record: `docs/phase-4/BREAK-GLASS-REHEARSAL.md`). Manual SQL only. Scripting and automation are deferred to January 15, 2027.
+
+**What it is.** One SQL file, `ops/break-glass/owner-recovery.sql`. The administrator runs it with `psql` as the PostgreSQL superuser. It runs as one transaction and acts on exactly one account, which must be an active Owner that is not linked to a Person. It uses the application's own mechanisms. It revokes MFA factors through the same columns as `POST /users/:id/mfa/reset`. In `full` mode it also issues a password-reset link through the same table and token format as `POST /password-resets`. The Owner then finishes recovery in the application.
+
+**What it never does.** It never creates an account, role, grant or invitation, and never changes one. It never writes a password or password hash, never deletes a row and never touches another account. It runs no DDL. Every guard that fails raises an error, and the whole transaction rolls back.
+
+#### Modes
+
+| Mode             | When                                                                                                                                                                                                                 | Effect on the Owner account                                                                                                                                                                                                                                                                               |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `full` (default) | Password forgotten, with or without lost MFA                                                                                                                                                                         | Revokes all authenticators (secrets erased), unused recovery codes and open MFA challenges. Ends all sessions (`PASSWORD_RESET`). Clears the lockout and bumps `version`. Blocks the old password (`RESET_REQUIRED`). Revokes any pending reset link and issues **one** new link (10–60 min, default 30). |
+| `mfa_only`       | Password known; authenticator, backup device and all recovery codes lost; only if the password is not suspected to be compromised; the Owner signs in and enrols immediately after the commit. Otherwise use `full`. | Same MFA, session and lockout changes, with sessions ended as `MFA_RESET`. The password is unchanged and no link is issued. Refused unless the password is usable (`PASSWORD_SET`).                                                                                                                       |
+
+Both modes write one audit row in the same transaction:
+
+- `audit_events.action = 'identity.break_glass.owner_recovery'`
+- `actor_type = CLI`, `source = CLI`, `actor_label = 'break-glass by <operator>'`
+- `subject = user/<id>`, `reason = <reason>`
+- `details`: mode, database user, the counts of revoked authenticators, recovery codes, challenges, sessions and superseded reset links, the reset id and expiry, and the number of active Owners.
+
+`audit_events` is append-only, and a trigger sets `created_xid`. The Owner sees the row in the audit viewer (`GET /audit/events?action=identity.break_glass.owner_recovery`).
+
+#### Guards (all inside the transaction; any failure raises the error and rolls back)
+
+- The current user is a superuser.
+- `target_email`, `target_user_id`, `reason` (20–1000 characters) and `operator` (2–100 characters) are present, `mode` is `full` or `mfa_only`, and `link_minutes` is 10–60.
+- The email matches **exactly one** account, and that account has the given id.
+- The account is `ACTIVE` and holds an unrevoked, currently valid, organization-wide `OWNER` grant on an active role.
+- The account is not linked to a Person, the same rule as `bootstrap-owner`.
+- Its credential state suits the mode.
+- It takes the application's access-control advisory lock (exclusive) and then locks the account row (`FOR UPDATE`), the same order as the API uses. `lock_timeout` is 10 s and `statement_timeout` is 60 s.
+
+#### Preconditions
+
+1. In-app recovery is impossible: §6a (b) and (c) do not apply, or the recovery codes are almost used up. If a second Owner exists, that Owner uses `POST /users/:id/mfa/reset` or `POST /password-resets` instead.
+2. A break-glass window is declared and written down: date, time, reason, operator.
+3. The administrator has Railway access to the project and a local `psql` at least as new as the server (17; an older client cannot run `\l` for D-14). The administrator has `ops/break-glass/owner-recovery.sql` and `ops/break-glass/lookup.sql` from the reviewed repository revision, not a copy from chat or email.
+4. Take a fresh backup first (§3). This is optional for the MFA-only case but recommended.
+5. The API can keep running. Kiosk attendance does not depend on the Owner account.
+
+#### Connecting as the superuser
+
+`railway connect <postgres service>` opens the local `psql` against the Railway database. The deployment plan records this as documented: it goes over an SSH tunnel when the database has no public TCP proxy. **Assumptions to confirm at the first production drill:**
+
+- The CLI connects as the database's default `postgres` user, and that user is a superuser. The script refuses otherwise.
+- The session lands in the application database.
+
+Check both with `SELECT current_user, current_database();` before running anything. No owner-login window (PR #83 `owner-login.sql`) is needed: the superuser bypasses the table privileges of the role separation, and the procedure changes no role.
+
+#### Steps
+
+```text
+-- 1. Read-only: identify the Owner account (id, state, factors, sessions).
+\i ops/break-glass/lookup.sql
+-- 2. Set the variables (single-quote values with spaces).
+\set target_email owner@<domain>
+\set target_user_id <id from step 1>
+\set reason 'Owner forgot password and lost authenticator, backup device and codes; ticket <ref>'
+\set operator '<administrator name>'
+\set mode full                       -- or mfa_only
+\set link_minutes 30                 -- optional, 10-60
+\set app_url https://<web app host>  -- optional, to print a complete link
+-- 3. Run.
+\i ops/break-glass/owner-recovery.sql
+```
+
+On success, the script prints `BREAK-GLASS COMMITTED`, the account id, the **audit row id**, the counts and, in `full` mode, the link `https://<web app host>/reset-password#token=…`. The link is printed **once**. It is a secret: open it at once, and do not paste it into chat, email or tickets. The script unsets its psql variable afterwards.
+
+The token appears in no SQL statement text, so it is not in server statement logs, `pg_stat_activity` or psql history. Only its SHA-256 is stored. Do not run the script with output redirected to a file or log.
+
+**If an error is printed:** nothing was changed. In an interactive session psql stays inside the failed transaction (prompt `=!#`), so type `ROLLBACK;` at once. That releases the locks the transaction holds. Then `\unset QUIET` (the script leaves it set). Fix the input and run the script again.
+
+#### Owner follow-up (in the application)
+
+1. **`full` mode:** open the link and choose a new password (`/reset-password`, which calls `POST /password-reset/verify` then `/complete`). The old password cannot be reused. The link works once and expires. If it expires, run the script again: the earlier link is revoked automatically.
+2. Sign in. MFA is mandatory for an Owner, so sign-in returns an **enrollment** challenge. Enroll a new authenticator and **add the same secret to a second device** (§6a (a) 2).
+3. Store the 10 recovery codes shown at enrollment in both safe places, or regenerate them (`POST /auth/mfa/recovery-codes`) and store those.
+4. Check the audit viewer for the break-glass row and for any unexpected activity before it.
+5. The per-account sign-in rate limit (10 attempts per 15 minutes, held in memory) is **not** reset by this procedure. If sign-in answers `429`, wait up to 15 minutes; restarting the API also clears it. The temporary lockout (`failed_login_count`, `locked_until`) is cleared.
+
+#### Written break-glass record
+
+Keep this with the release records, and show it to the IOK officer at the next quarterly sign-off:
+
+- date and window, operator, reason or ticket, mode
+- the repository revision of `ops/break-glass/owner-recovery.sql`
+- the audit row id and the printed counts
+- when the Owner completed the reset and re-enrollment
+- whether the recovery codes and backup device were replaced
+- anything unusual, and the outcome
+
+#### Limitations
+
+- **Only the unlinked sole-Owner account.** It refuses an Owner linked to a Person (decision O-SA2: the Owner has no workforce profile) and any account that is not an active Owner. A linked Owner needs a reviewed procedure change first.
+- **`password_reset_tokens.issued_by_id` names the Owner account itself.** The column is NOT NULL, has no foreign key by design, and there is no issuing user. `issuer_trusted = true`, as for the `bootstrap-owner` operator link (B13-8). In the rehearsal the password set through the link stayed `credential_trusted = true`. Anything that displays "issued by" for that reset shows the Owner, so the audit row is the authoritative record of who acted.
+- **No separation of duties.** One administrator resets both password and MFA. That is inherent in the single-administrator model (O-SA2) and is mitigated by the audit row, the written record and the quarterly review. The Railway superuser remains the ultimate recovery root.
+- **The lost MFA encryption key is a different incident** (§4). This procedure does not touch the key. After a key loss with no escrow, `mfa_only` lets the Owner re-enroll, but every other enrolled person still needs an MFA reset.
+- **The audit action is not in the contracts `AUDIT_ACTIONS` filter list.** The API accepts any well-formed action, so the viewer shows and filters the row. Adding the action to the catalogue is a small follow-up code change.
+- **Rehearsed only locally**, twice: PostgreSQL 17 in Docker, first with a single database role, then (main `f1b3754`) under the PR #83 production role layout (runtime and owner roles, owner window closed, API as the runtime role); the second run showed the procedure changes no grant, ownership, role attribute or setting, and the role script and D-14 checks pass unchanged afterwards (docs/phase-4/BREAK-GLASS-REHEARSAL.md). Railway connectivity and the superuser identity must be confirmed at the first production drill.
+- **No automation** (deferred to January 15, 2027). The input checks, the single transaction and the printed audit id are the controls.
+
+**O-SA1, DECIDED 2026-12-25:** a minimum viable manual procedure (d) is documented and rehearsed before go-live; additional scripting and automation by January 15, 2027, provided the initial procedure is sufficient and verified. Recovery capability, credential security, the prevention controls (a) and the recovery drill are not deferred. The Railway superuser remains the ultimate recovery root, and kiosk attendance does not depend on the Owner account. **Production confirmation:** the Railway connection, the superuser identity and the PR #83 role layout are confirmed at the first production recovery drill.

@@ -217,14 +217,14 @@ Notes:
 - Default privileges (`ALTER DEFAULT PRIVILEGES FOR ROLE iok_owner IN SCHEMA public …`) give
   tables, sequences and functions created by later migrations the runtime privileges. The
   job's runtime narrowing keeps `_prisma_migrations` and `audit_events` narrowed before the
-  API starts. **Re-run the role script after every migration** (it is idempotent; after go-live of
-  the release, not during a deploy) and record D-14. A later migration that creates another table
+  API starts. **Re-run the role script after every migration** (it is idempotent; after `migrate`
+  completes and the window is closed, before the new `api` is deployed) and record D-14. A later migration that creates another table
   needing narrower grants must add it to the narrowed lists of both files; until then the role
   script stops rather than widening it.
 - A non-owner cannot disable or drop the triggers. The append-only, undeletable,
   protected-identity and link guards then also hold against a compromised runtime credential.
 
-**Owner decisions of 2026-12-25 on the TF3 residuals (implemented in PR #83, not merged; TF3 and
+**Owner decisions of 2026-12-25 on the TF3 residuals (merged in PR #83, `f1b3754`; TF3 and
 B13-5 stay open until the Owner accepts them):**
 
 - **R-TF3-1, option B: migration-only flags honoured only for the migration owner.** Inventory
@@ -408,8 +408,9 @@ default_transaction_isolation = serializable` no longer changes the API's transa
       logical backup"). Not needed for the first deployment.
    4. _Release operator_ deploys `migrate` (Command Palette, "Deploy Latest Commit") and waits for
       the deployment to end as **Completed** (exit 0). `Crashed`/`Failed`: stop; do not deploy
-      `api`; go to step 6 and investigate (the job prints no secret).
-   5. _Release operator_ deploys `api` (same commit), waits for its health check, then `web`.
+      `api`; go to step 4.6 and investigate (the job prints no secret).
+   5. _Release operator_ does **not** deploy `api` yet: it is deployed in step 6a, after the role
+      script (step 5) and D-14 (step 6, Verify) have passed (Owner decision 2026-12-25).
    6. _Administrator_ closes the window:
       `psql "<admin url>" -X -v ON_ERROR_STOP=1 -v window=close -f apps/api/prisma/roles/owner-login.sql`
       (or `\set window close` and `\i …`): `NOLOGIN`, `PASSWORD NULL`, every owner session
@@ -439,8 +440,13 @@ default_transaction_isolation = serializable` no longer changes the API's transa
    - as `iok_app`: `BEGIN; SELECT set_config('iok.allow_system_role_change', 'on', true); UPDATE roles SET key = key WHERE kind = 'SYSTEM'; ROLLBACK;`
      fails with `can only be changed by a migration` and the DETAIL "… honoured only for the
      migration owner".
-7. **After every later migration:** step 4 (window, `migrate`, `api`, close), then steps 5 and 6.
-   If they fail, roll the release back (step 8) and investigate.
+
+**6a. Deploy `api`** (same commit), wait for its health check, then `web`, only after steps 5 and 6
+passed.
+
+7. **After every later migration:** step 4 (window, `migrate`, close), steps 5 and 6, then 6a.
+   If step 5 or 6 fails, do not deploy the new `api` (the previous deployment keeps serving) and
+   investigate; roll back (step 8) only if needed.
 8. **Rollback.** Re-pointing the API at `postgres` or `iok_owner` is **not** allowed. If the
    runtime role misbehaves, keep the previous release running (the grants are additive), and fix
    the grants by re-running the script. A failed `migrate` run leaves the previous `api` serving
@@ -473,7 +479,7 @@ documented is marked ASSUMPTION):
 | Cost of an exited or removed job       | Compute is billed per minute of use ($0.000463/vCPU-minute, $0.000231/GB-minute); builds are free; "Remove: if a deployment is completed, you can remove it … This will remove the deployment and stop any further project usage". ASSUMPTION: a Completed deployment whose process has exited uses no billable CPU or memory even before it is removed (we remove it anyway)   | Pricing "Plans: resource usage pricing" ("Service builds are free"); Deployment actions "Remove"                                        |
 | Variables at build time                | Service variables are provided to "the build process for each service deployment" and to the running deployment; sealed values are "still provided to builds and deployments". **Railpack builds expose variables to the build automatically; Dockerfile builds do not** (only names declared with `ARG`)                                                                       | Variables; Variables "Sealed variables"; guide "Handle Build-Time vs Runtime Secrets in Docker Builds" (railway.com/guides, 2026-11-24) |
 | `api` without any owner credential     | Variables belong to one service; another service sees a value only through an explicit reference variable. `api` gets no `MIGRATION_DATABASE_URL`, no reference to it and no pre-deploy command, so its build, containers, shells and `iok-cli` never hold it; its start command refuses to start if one appears (tested with `dash`)                                           | Variables "Service variables", "Reference variables"                                                                                    |
-| Ordering `migrate` before `api`        | Ordering by reference variables applies only to batch deploys; "GitHub push deploys — … each service deploys independently". So both services have automatic deploys disabled and the operator deploys `migrate`, waits for Completed, then `api` ("Deploy Latest Commit")                                                                                                      | Deployment actions "Deployment dependencies - startup ordering"; GitHub autodeploys "Disable automatic deployments"                     |
+| Ordering `migrate` before `api`        | Ordering by reference variables applies only to batch deploys; "GitHub push deploys — … each service deploys independently". So both services have automatic deploys disabled and the operator deploys `migrate`, waits for Completed, then, after the close and D-14, `api` ("Deploy Latest Commit")                                                                           | Deployment actions "Deployment dependencies - startup ordering"; GitHub autodeploys "Disable automatic deployments"                     |
 | Setting a variable without redeploying | Variable changes are staged; "Holding the Alt key while clicking the Deploy button allows you to commit the changes without triggering a redeploy". Sealed values can be edited (3-dot menu), not read back                                                                                                                                                                     | Staged changes; Variables "Updating a sealed variable"                                                                                  |
 | Administrator access                   | `railway connect <db>` opens `psql`; without a public TCP proxy it tunnels over SSH. ASSUMPTION: the CLI uses the PostgreSQL service's own superuser variables (it "fetches connection variables"), so the superuser credential never needs to be copied into another service                                                                                                   | CLI `connect`                                                                                                                           |
 | Plan limits                            | Hobby: up to 50 services per project; restart policy `Never` available on every plan                                                                                                                                                                                                                                                                                            | Free plan page ("up to 50 services per project" on Hobby); Restart policy "Plan limitations"                                            |

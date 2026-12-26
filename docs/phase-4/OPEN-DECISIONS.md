@@ -753,23 +753,25 @@ The Owner reviewed PR #58 and its final pre-merge assessment (BATCH-4.6MIN-B-NOT
   - No threshold is waived or changed.
 - **Tracked security follow-ups (unresolved; not closed or waived by this decision):**
 
-  | ID       | Item                                                                                                       | Status |
-  | -------- | ---------------------------------------------------------------------------------------------------------- | ------ |
-  | 4.6B-TF1 | Manual entry (`POST /attendance/events`): Person-keyed protected-view auditing for an age-protected Person | Open   |
-  | 4.6B-TF2 | Manual entry: re-authorization of an idempotent replay                                                     | Open   |
-  | 4.6B-TF3 | B13-5 database role separation (D-10; a production prerequisite)                                           | Open   |
-  | 4.6B-TF4 | Database-level protection of exception reopening (review I2; enforced by the API only today)               | Open   |
-  | 4.6B-TF5 | Historical-link remediation for unattributable records (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md)          | Open   |
-  | 4.6B-TF6 | Migration rehearsal at production scale on a restored backup (DEPLOYMENT §4)                               | Open   |
+  | ID       | Item                                                                                                       | Status                                                                                                                   |
+  | -------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+  | 4.6B-TF1 | Manual entry (`POST /attendance/events`): Person-keyed protected-view auditing for an age-protected Person | Closed by Owner decision 2026-12-25 (§0ao; PR #74)                                                                       |
+  | 4.6B-TF2 | Manual entry: re-authorization of an idempotent replay                                                     | Closed by Owner decision 2026-12-25 (§0ao; PR #74)                                                                       |
+  | 4.6B-TF3 | B13-5 database role separation (D-10; a production prerequisite)                                           | Open (three residuals accepted 2026-12-25, §0ao; PR #83 merged `f1b3754`; D-14 on the deployment outstanding)            |
+  | 4.6B-TF4 | Database-level protection of exception reopening (review I2; enforced by the API only today)               | Deferred by Owner decision 2026-12-25 (§0ao); API enforcement retained; residual risk recorded                           |
+  | 4.6B-TF5 | Historical-link remediation for unattributable records (PR56-UNVERIFIABLE-ACCOUNT-REMEDIATION.md)          | Procedure approved 2026-12-25 (§0ao); not applicable to the fresh production database                                    |
+  | 4.6B-TF6 | Migration rehearsal at production scale on a restored backup (DEPLOYMENT §4)                               | Dispositioned for the initial deployment by option A, 2026-12-25 (§0ao); required for every later migration on real data |
 
   Closing or waiving any of them needs an explicit Owner decision. TF3 and TF6 are prerequisites for attendance production (ROADMAP §3, P4-R5).
 
-  **TF3 residual decisions (Owner, 2026-12-25; implemented on PR #83, not merged; TF3 and B13-5 remain Open until Owner acceptance):** R-TF3-1 option B and the Owner's instruction that no guard bypass be accepted: migration `20261225120000_guard_flag_hardening` closes all four `iok.*` guard bypasses (the migration-only `iok.allow_system_role_change` and `iok.allow_organization_settings_change` count only for the owner of the guarded table; the trigger-set `iok.assignment_context_writer` and `iok.attendance_approval_invalidation` count only inside their trigger chain or for the owner). R-TF3-2: TEMPORARY revoked from `PUBLIC`, `iok_app` and `iok_owner`. R-TF3-3 option A: the runtime isolation proof is recorded, but the remaining migration-credential exposures are **not accepted** and stay an open blocker with options M1–M4 (SECURITY-OPERATIONS "Migration credential isolation"). Role presets of ordinary settings and a self password change by `iok_app` (availability, not guard bypass) are open for decision (SECURITY-OPERATIONS "Database roles"). _(Superseded by the Owner decisions below.)_
+  **TF3 residual decisions (Owner, 2026-12-25; merged in PR #83 (`f1b3754`); TF3 and B13-5 remain Open until Owner acceptance):** R-TF3-1 option B and the Owner's instruction that no guard bypass be accepted: migration `20261225120000_guard_flag_hardening` closes all four `iok.*` guard bypasses (the migration-only `iok.allow_system_role_change` and `iok.allow_organization_settings_change` count only for the owner of the guarded table; the trigger-set `iok.assignment_context_writer` and `iok.attendance_approval_invalidation` count only inside their trigger chain or for the owner). R-TF3-2: TEMPORARY revoked from `PUBLIC`, `iok_app` and `iok_owner`. R-TF3-3 option A: the runtime isolation proof is recorded, but the remaining migration-credential exposures are **not accepted** and stay an open blocker with options M1–M4 (SECURITY-OPERATIONS "Migration credential isolation"). Role presets of ordinary settings and a self password change by `iok_app` (availability, not guard bypass) are open for decision (SECURITY-OPERATIONS "Database roles"). _(Superseded by the Owner decisions below.)_
 
-  **TF3 follow-up decisions (Owner, 2026-12-25; implemented on PR #83, not merged; nothing provisioned or deployed; TF3 and B13-5 remain Open until merged and verified on the deployment):**
+  **TF3 follow-up decisions (Owner, 2026-12-25; merged in PR #83 (`f1b3754`); nothing provisioned or deployed; TF3 and B13-5 remain Open until verified on the deployment (D-14)):**
   - **R-TF3-3: separate run-to-completion migration job; owner login only in release windows.** Implemented as a `migrate` Railway service (restart policy Never, no cron, deployed by hand before `api`, Completed then removed): the only holder of `MIGRATION_DATABASE_URL`, and only during a window. `api` has no owner credential, no pre-deploy command, and refuses to start if `MIGRATION_DATABASE_URL` is present. `iok_owner` is created `NOLOGIN` without a password; the Railway `postgres` superuser opens a window (`\password`, then `apps/api/prisma/roles/owner-login.sql` `window=open`: `LOGIN VALID UNTIL` now + 120 minutes by default) and closes it (`NOLOGIN`, `PASSWORD NULL`, sessions ended); the role script and D-14 fail while the owner can still sign in. A separate administrator role was rejected (it needs a membership in `iok_owner`, which the role script refuses). **Verified locally** (`scripts/database-roles-rehearsal.sh`, PostgreSQL 17, exit 0): owner refused outside the window; runtime role cannot open it or set the owner's password; owner cannot extend it; the administrator opens it; pre-release `pg_dump`, `prisma migrate deploy`, a synthetic next migration, the runtime narrowing and `migrate status` run as the owner; close; the window's password refused; the role script converges, and detects an owner left `LOGIN` or a window that only expired; runtime role unaffected at every step. **Railway facts** (cited, with assumptions marked) in SECURITY-OPERATIONS "Migration credential isolation": build time (Railpack passes service variables to the build, so the owner URL is exposed to `migrate`'s build inside the window; a Dockerfile builder (V2) would remove that, not implemented), ordering (manual: GitHub deploys are not ordered), lifecycle and cost (builds free; about $0.001–$0.003 of compute per release by the published rates; $0 between releases; within Hobby's included usage and Option D's limits). **Still open:** verification on Railway (D-14 with the window closed), and the optional two-person rule for opening the window (an operational policy for the Owner; not adopted).
   - **S4: isolation pinned; password-change residual accepted with verified detection and recovery.** The API sends `-c default_transaction_isolation=read\ committed` on every connection (Prisma pool and job leader; `apps/api/src/prisma/session-options.ts`) and refuses a `DATABASE_URL` with an `options` parameter. Verified: `guard-flag-hardening.int-spec.ts` (a preset made with the runtime credential: plain client `serializable`, the API's `PrismaService` transaction `read committed`) and the rehearsal. **Residual accepted by the Owner:** the runtime role can preset other ordinary settings and change its own password. Detection and recovery verified locally: a preset is shown by the D-14 `pg_db_role_setting` query and stops the role script; the administrator's `ALTER ROLE iok_app RESET ALL` recovers. A changed password makes new connections fail (`password authentication failed`) and the API's readiness check false (integration test with `PrismaDatabaseProbe`); an administrator password reset plus a `DATABASE_URL` update restores it (readiness true). On Railway the detection relies on the continuous health check and crash notifications (documented, not exercised).
   - **N8: `CONNECT` revoked from `PUBLIC` on the application database.** The role script revokes it and checks that `PUBLIC` has none and both roles have their own grant (explicit grants of other roles are kept; superusers bypass it). Verified locally: a role without a grant is refused; API connections, migrations, the job's narrowing, backup (`pg_dump` as the owner), restore and ownership transfer (administrator) and the rehearsal all pass. Not covered (not part of the decision): `CONNECT` on the `postgres` maintenance database; a future provider read-only user would need its own grant.
+
+  _Amended 2026-12-25 (§0ao): status column updated with the Owner's decisions. P4-R5 stays Open until TF3 is complete._
 
 - **Documentation:** the approved design (BATCH-4.6MIN-B-DESIGN.md) and §0t–§0w are brought into PR #58 from the design branch, so they are in the merged history.
 - **Not authorized by this decision:** the merge. A separate squash-merge approval is required. Also not authorized: deployment, any change to PR #50, or any further batch. The testing budget stays at $0.
@@ -933,6 +935,7 @@ After PR #71 (F6-MVP) merged (main `e7cde81`), the Owner authorized a verificati
   - E9: the attendance number as the MVP employee number (**closed 2026-12-25**, §0ar);
   - E10: RPO, RTO and backup plan;
   - E11: approval of the TF5 remediation procedure.
+  - _Status 2026-12-25 (§0ao): E8, E10 and E11 decided; E9 decided by ID-1; E2 and E5 decided earlier; E6 decided by item 18 (§0ap)._
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no tablet enrollment; no live records; no shared or persistent database resets; no manual GitHub Actions runs; PR #50 unchanged; Phase 4.9 not begun; TF1–TF6, P4-R1–P4-R5, B13-5 and the four attendance performance gates stay open; no pilot or production readiness declared; no merge without separate Owner approval.
 - **Record:** MVP-ACCEPTANCE-AND-GATE-PLAN.md.
 
@@ -970,6 +973,155 @@ After PR #73 merged (main `97dc268`), the Owner authorized one narrowly scoped r
   - no shared or persistent database resets; no manual GitHub Actions runs;
   - PR #50 unchanged; no other remediation PR started; Phase 5 not begun; personal-device clock-in/out deferred;
   - no pilot or production readiness declared; no merge without separate Owner authorization.
+
+## 0an. Initial operational deployment (up to 15 employees): B1 AUTHORIZED, proposal APPROVED IN PRINCIPLE (2026-12-24)
+
+After PR #77 merged (main `0938627`), the Owner received a read-only readiness audit and a scoped initial-deployment proposal.
+
+**Recorded Owner statements (2026-12-24):**
+
+- **Initial workforce.** About 10–12 employees across IOK Foundation and IOK Islamic School. Proposed initial capacity: 15 employees and 3 kiosks.
+- **Permanent deletion.** Required only for mistakenly created or unused user accounts and employee profiles with no historical dependencies. Records with employment, attendance, payroll or other historical dependencies are preserved and archived.
+  - This states the principle only. The amendment to the approved no-deletion decisions, and the design, remain pending (D-I3).
+- **Hosting.**
+  - The previous Railway deployment was intentionally removed because of recurring costs; none is active.
+  - Production hosting requires separate explicit approval and remains pending until the application is deployment-ready.
+  - No Railway or other paid infrastructure is provisioned; none solely for synthetic-data demonstrations.
+- **Budget.** Development, testing and verification stay at $0 (permanent).
+- **Performance.** The full-scale performance requirements are retained. They are not removed, weakened or silently waived.
+- **Approval in principle.** The proposal is approved in principle, subject to revisions R1–R10 (INITIAL-DEPLOYMENT-PLAN.md §2).
+- **Initial scope:**
+  - account and profile lifecycle;
+  - bidirectional linking, before go-live;
+  - safe deletion of mistaken or unused records;
+  - assignments and scheduling;
+  - kiosk registration, configuration and PINs;
+  - clock-in/out, attendance administration and timesheets.
+- **Device approach.** Chrome; native Android screen pinning is evaluated before any paid device management.
+- **PR #50.** Left untouched for now, subject to successful initial-workforce performance acceptance.
+- **Target.** As much implementation as possible by December 31, 2026; operational deployment in early January once the applicable requirements are satisfied.
+  - **Superseded (later on 2026-12-24):** December 31, 2026 is the hard operational target, subject to the mandatory security and recovery gates. A later date needs a specific, named blocker and an explicit Owner decision (INITIAL-DEPLOYMENT-PLAN.md §11).
+
+**Authorized:**
+
+- **B1:** governance documentation, proposed acceptance criteria, deployment planning and outstanding-decision preparation.
+- **B2 preparation:** a specification and the list of physical tablet tests needing the Owner.
+- **B2 implementation (later on 2026-12-24):** authorized on its own branch and PR, without merge authorization.
+
+**Approved deferral (2026-12-24):** B4 (bidirectional account-linking UI) and B5 (safe permanent deletion) are deferred until after the initial operational deployment. Existing linking, deactivation and reactivation are sufficient meanwhile. December 31, 2026 is the hard operational deadline (INITIAL-DEPLOYMENT-PLAN.md §11). The Owner's other listed deferrals remain **proposed** (D-I16, D-I17).
+
+**Approved planning decisions (2026-12-25):**
+
+- an initial acceptance workload of 15 employees and 3 kiosks, with full-scale requirements retained;
+- at least two weeks of parallel paper attendance;
+- D-7 deferred, provided initial-scale performance is verified, and kept recorded for expansion;
+- nonessential kiosk enhancements deferred;
+- monthly exports as a separate batch before January 31, 2027;
+- all attendance records preserved, with no automatic deletion;
+- adults only and no volunteers;
+- the pilot is production, with all applicable safeguards;
+- attendance numbers are used as employee numbers;
+- the two Programs are under IOK Foundation as legal employer.
+
+**Owner direction (2026-12-25):**
+
+- B3, the reduced B2, the performance and accuracy tests, and Railway preparation without provisioning are authorized.
+- Both tablets are verified against the Railway HTTPS deployment, with no USB, ADB or local HTTPS.
+- The reference machine is the Owner's M3 MacBook.
+- **Later on 2026-12-25:** superseded in part by the Owner decision "Proportionate, risk-based acceptance" (DECISIONS.md): the MacBook's formal qualification failed (`cpuOutsideFivePercent`); it is used for the initial-release runs with conditions recorded (3 consecutive runs per IP-1 to IP-3 spec, one 30-minute IP-4), not as a qualified reference machine. Full-scale benchmark qualification is deferred and non-blocking; its gates stay open (INITIAL-DEPLOYMENT-PLAN.md §5.1, §5.3).
+- One Railway deployment is used for synthetic acceptance and then production. It is reinitialized before real onboarding by replacing the synthetic PostgreSQL service and its volume (INITIAL-DEPLOYMENT-PLAN.md §11.1, identical to RAILWAY-DEPLOYMENT-CHECKLIST.md §5).
+- Spending controls are not approved (superseded by §0ao item 14: Option D approved). The options (A–D) are in INITIAL-DEPLOYMENT-PLAN.md §10.3. Owner preference (2026-12-25): Hobby in US East, subject to final expenditure and deployment authorization; nothing provisioned.
+- No real data until all applicable production acceptance passes.
+- Railway expenditure needs explicit approval before provisioning.
+- D-I9 evidence is to be provided before its approval.
+
+**Confirmed requirements (2026-12-24, later message):**
+
+- IOK Foundation is the legal employer; IOK Foundation and IOK Islamic School are Programs.
+- The initial workforce is approximately 10–12 employees.
+- IOK has two Samsung tablets.
+- An existing PC is available for performance testing; it is not yet qualified.
+- Production hosting will use Railway, with minimal recurring costs and separate expenditure authorization.
+- Monthly exports of complete attendance and timesheet records are required for historical retention. A manual workflow is proposed and automated exports are deferred (INITIAL-DEPLOYMENT-PLAN.md §13).
+- Exports do not permit early deletion of legally required employment records.
+- The export format and implementation batch remain pending (D-I15).
+
+**Pending.** Every criterion, deferral, threshold, design and recommendation in INITIAL-DEPLOYMENT-PLAN.md is a **proposal**. None is recorded as approved. The pending register is INITIAL-DEPLOYMENT-PLAN.md §12:
+
+- **D-I1:** acceptance criteria and accuracy;
+- **D-I2:** performance criteria, deferrals and expansion conditions;
+- **D-I3:** safe-deletion amendment and design;
+- **D-I4:** linking scope;
+- **D-I5:** hosting, RPO and RTO;
+- **D-I6:** reference machine;
+- **D-I7:** tablets;
+- **D-I8:** egress IPs;
+- **D-I9:** gate rulings;
+- **D-I10:** privacy;
+- **D-I11:** people;
+- **D-I12:** organization;
+- **D-I13:** B2 device-session date and B2 merge;
+- **D-I14:** PR #50;
+- **D-I15:** monthly export format and batch;
+- **D-I16:** D-7 before go-live or deferred;
+- **D-I17:** the other proposed deferrals;
+- **D-I18:** pilot as production, adults only, paper in parallel, RPO and RTO.
+
+E1–E11 (§0ak) also remain pending.
+
+**Unchanged:**
+
+- **Repository and data:**
+  - the repository stays public; testing stays at $0; synthetic data only;
+  - no deployment, hosting, paid infrastructure or production kiosk enrollment;
+  - no real employee data on any development machine.
+- **Process:**
+  - no shared or persistent database resets;
+  - no manual GitHub Actions runs;
+  - PR #50 unchanged;
+  - Phase 4.9 not completed; Phase 5 not begun.
+- **Gates:** TF1–TF6, P4-R1–P4-R5, B13-5 and the four performance gates stay open.
+- **Readiness and merges:** no pilot or production readiness declared; no merge without separate Owner authorization.
+
+**Record:** INITIAL-DEPLOYMENT-PLAN.md.
+
+## 0ao. Owner decision package approvals (2026-12-25)
+
+The Owner approved items 1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 of OWNER-DECISION-PACKAGE.md as recommended, with the qualifications below (recorded in DECISIONS.md, "Owner decision package approvals"). **An approved decision is not a completed technical verification and does not pass any gate.** Each gate still needs its documented evidence or an explicitly authorized disposition.
+
+- **Item 1, TF1/TF2:** closed, on the implementation, tests and review merged in PR #74 (§0am).
+- **Item 2, TF3/B13-5:** three residuals accepted: the runtime login can change harmless session settings on itself; any future connection pooler must preserve the required connection options; the migration login-window script is verified by the rehearsal, not CI. Role separation and other controls are not weakened. Not an authorization to merge PR #83 or to mark D-14 complete; TF3 stays Open.
+- **Item 3, TF4:** option A, deferred; API enforcement retained; residual risk and deferred improvement recorded.
+- **Item 4, TF5 (E11):** the remediation procedure for unverifiable historical accounts is approved; not applicable to the initial fresh production database.
+- **Item 5, TF6 (E8):** option A for the initial deployment (the synthetic rehearsal and migrations applied to an empty database); a rehearsal on a restored backup is required for every later migration once real production data exists. Production migration verification and the recovery drill are not waived.
+- **Item 6, P4-R1:** the interim retention statement is approved; interim only, not permanent approval of indefinite retention.
+- **Item 7, P4-R3 and F3 (4):** privacy sign-off for adult employees, TIMED attendance only, no attendance by minors or volunteers; employee IDs may exist for all workforce profiles but grant no attendance eligibility; further privacy and security review before any expansion.
+- **Item 9, kiosk runbook:** KIOSK-SECURITY and KIOSK-TABLET-VERIFICATION approved; aligned by PR #90 (merged 2026-12-25, `c4f4cc7`); physical tablet verification stays mandatory.
+- **Item 11, IP-4 drift rule:** option A, last-window p95 ≤ 1.2 × first-window p95, 7.5-minute windows; not changed after release-run results are seen.
+- **Item 14, Option D:** US$15 alert, US$25 hard limit, no plan upgrade; the Owner configures billing; no provisioning, deployment, paid testing or extra infrastructure authorized. Billing semantics recorded in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2.
+- **Item 15, RPO/RTO (E10):** RPO 24 h, RTO 4 h, paper attendance in parallel; verified by the recovery drill; reassessed before paper stops.
+- **Item 20:** Phases 1 and 2 formally accepted; the employee ID requirement stays mandatory before the initial production deployment; untested functionality is not classified as passed.
+- **Item 21:** G1–G10, O1–O7 and the accuracy requirements approved as criteria; no gate is passed by this.
+- **Still open:** items 8 (egress IPs), 10 (MacBook release runs), 12–13 (remaining PR merges), 16 (provisioning and deployment), 17 (release-window administrator), 18 (Owners, authorized personnel, second schedule publisher; E6), 19 (Program record names), 22 (physical tablet verification). Items 17–19 decided later the same day (§0ap).
+- **Gates:** TF3, P4-R1–P4-R5, B13-5, G1–G10 and the initial-release performance runs stay Open until their evidence exists.
+
+## 0ap. Single-administrator operating model; items 17, 18, 19 (2026-12-25)
+
+DECIDED by the Owner (recorded in DECISIONS.md, "Single-administrator operating model"; INITIAL-DEPLOYMENT-PLAN §12a):
+
+- **Item 17:** Rahil Ashraf is release administrator and migration-window administrator. R-TF3-3's "independently authorized administrator" is amended to the designated administrator. All technical controls are retained; PR #83 unchanged; D-14 mandatory.
+- **Item 18 (E6):** Rahil Ashraf is the sole HRMS Owner; a second Owner and a second schedule publisher are optional and deferred; Owners only for account linking and protected details.
+- **Item 19:** Program record names "IOK Foundation" and "IOK Islamic School".
+- **Owner recovery:** the two-person procedure is replaced by the single-Owner procedure in BACKUP-RECOVERY §6a. Prevention mandatory before go-live; database break-glass PROPOSED, not implemented (superseded the same day by O-SA1, §0aq).
+- **Employee ID self-correction:** in-code prohibition retained; procedural rule for the sole Owner's own Person; no implementation needed before launch.
+- **New open items:** O-SA1 (break-glass timing), O-SA2 (Owner attendance). Both decided the same day (§0aq).
+
+## 0aq. O-SA1 and O-SA2 (2026-12-25)
+
+DECIDED by the Owner (DECISIONS.md, "O-SA1 and O-SA2"):
+
+- **O-SA1:** minimum viable break-glass database recovery procedure documented and rehearsed before go-live (BACKUP-RECOVERY §6a (d)); scripting and automation deferred to January 15, 2027. Recovery capability, credential security and the recovery drill are not deferred. **Gate: open until the rehearsal is recorded.**
+- **O-SA2: RESOLVED.** The Owner does not clock in or out; HRMS administration only. No attendance enrollment, kiosk PIN, schedule, timesheet approval arrangement or workforce profile for the administrative account. Second Owner and second schedule publisher optional and deferred. Prohibitions retained; no new approval workflow. Not to be asked again unless the operational scope changes.
 
 ## 0ar. Employee ID (ID-1 to ID-5): DECIDED AND AUTHORIZED (2026-12-25)
 
