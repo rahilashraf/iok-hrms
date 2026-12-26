@@ -26,7 +26,7 @@ Three things are kept distinct throughout:
 | 10 MacBook release runs         | OPEN                                                | IP-1/IP-2 diagnostic done (passed, diagnostic only); release-commit runs next                                        |
 | 11 IP-4 drift rule              | APPROVED: option A                                  | 7.5-minute windows; not changed after results                                                                        |
 | 12–13 Merges                    | 12 MERGED; 13 OPEN                                  | One authorization per PR                                                                                             |
-| 14 Option D                     | APPROVED: US$15 alert, US$25 hard limit, no upgrade | Owner configures; no provisioning authorized; semantics in RAILWAY-DEPLOYMENT-CHECKLIST §1.2                         |
+| 14 Option D                     | APPROVED; AMENDED 2026-12-26: US$25 limit withdrawn | US$25 hard limit superseded; alerts, replica limits, monitoring kept; no provisioning; checklist §1.2                |
 | 15 RPO/RTO                      | APPROVED: 24 h / 4 h                                | Verified by the recovery drill; reassessed before paper stops                                                        |
 | 16 Provisioning and deployment  | OPEN                                                | After items 10 and 14                                                                                                |
 | 17 Release-window administrator | DECIDED: Rahil Ashraf (single administrator)        | R-TF3-3 independence amended; all technical controls retained; PR #83 unchanged; D-14 mandatory                      |
@@ -150,9 +150,10 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 - Merged: #90 (employee ID, `c4f4cc7`), after #89's post-merge CI passed.
 - Remaining: #80 (MacBook runbook), #78 (deployment plan and this package), #79 (Railway checklist), each needing separate authorization.
 
-**14. Option D spending controls (D-I5)** — **APPROVED 2026-12-25 (decision recorded; not a verification; no gate passed)**
+**14. Option D spending controls (D-I5)** — **APPROVED 2026-12-25; AMENDED 2026-12-26 (decision recorded; not a verification; no gate passed)**
 
 - US$15 usage alert and US$25 hard limit on the existing Hobby subscription (checklist §1.2). Not yet authorized.
+- **Superseded 2026-12-26:** the US$25 hard-limit requirement. **Amendment (Owner, 2026-12-26):** no Railway hard spending limit, because the hard limit applies to the Owner's entire workspace, including the separate existing SIS project, and the Owner does not want either application automatically interrupted because of combined resource usage. Retained: the existing workspace usage alerts, per-service replica limits, minimal infrastructure, the existing Hobby subscription with no upgrade, and usage monitoring (daily for the first two weeks of production operation, then weekly). The residual financial risk of having no automatic spending cutoff is recorded in checklist §1.2. Not an authorization to provision, deploy, run paid testing, upgrade the subscription, change Railway settings or modify SIS.
 - **Recommendation: authorize Option D.**
 - Blocks: checklist 0.1 and all provisioning.
 
