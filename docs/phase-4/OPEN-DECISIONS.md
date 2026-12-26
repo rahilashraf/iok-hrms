@@ -1030,7 +1030,7 @@ After PR #77 merged (main `0938627`), the Owner received a read-only readiness a
 - The reference machine is the Owner's M3 MacBook.
 - **Later on 2026-12-25:** superseded in part by the Owner decision "Proportionate, risk-based acceptance" (DECISIONS.md): the MacBook's formal qualification failed (`cpuOutsideFivePercent`); it is used for the initial-release runs with conditions recorded (3 consecutive runs per IP-1 to IP-3 spec, one 30-minute IP-4), not as a qualified reference machine. Full-scale benchmark qualification is deferred and non-blocking; its gates stay open (INITIAL-DEPLOYMENT-PLAN.md §5.1, §5.3).
 - One Railway deployment is used for synthetic acceptance and then production. It is reinitialized before real onboarding by replacing the synthetic PostgreSQL service and its volume (INITIAL-DEPLOYMENT-PLAN.md §11.1, identical to RAILWAY-DEPLOYMENT-CHECKLIST.md §5).
-- Spending controls are not approved (superseded by §0ao item 14: Option D approved). The options (A–D) are in INITIAL-DEPLOYMENT-PLAN.md §10.3. Owner preference (2026-12-25): Hobby in US East, subject to final expenditure and deployment authorization; nothing provisioned.
+- Spending controls are not approved (superseded by §0ao item 14: Option D approved; amended by §0as on 2026-12-26: no hard limit). The options (A–D) are in INITIAL-DEPLOYMENT-PLAN.md §10.3. Owner preference (2026-12-25): Hobby in US East, subject to final expenditure and deployment authorization; nothing provisioned.
 - No real data until all applicable production acceptance passes.
 - Railway expenditure needs explicit approval before provisioning.
 - D-I9 evidence is to be provided before its approval.
@@ -1098,7 +1098,7 @@ The Owner approved items 1, 2, 3, 4, 5, 6, 7, 9, 11, 14, 15, 20 and 21 of OWNER-
 - **Item 7, P4-R3 and F3 (4):** privacy sign-off for adult employees, TIMED attendance only, no attendance by minors or volunteers; employee IDs may exist for all workforce profiles but grant no attendance eligibility; further privacy and security review before any expansion.
 - **Item 9, kiosk runbook:** KIOSK-SECURITY and KIOSK-TABLET-VERIFICATION approved; aligned by PR #90 (merged 2026-12-25, `c4f4cc7`); physical tablet verification stays mandatory.
 - **Item 11, IP-4 drift rule:** option A, last-window p95 ≤ 1.2 × first-window p95, 7.5-minute windows; not changed after release-run results are seen.
-- **Item 14, Option D:** US$15 alert, US$25 hard limit, no plan upgrade; the Owner configures billing; no provisioning, deployment, paid testing or extra infrastructure authorized. Billing semantics recorded in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2.
+- **Item 14, Option D:** US$15 alert, US$25 hard limit, no plan upgrade; the Owner configures billing; no provisioning, deployment, paid testing or extra infrastructure authorized. Billing semantics recorded in RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2. **Superseded 2026-12-26 in part (§0as): no hard limit.**
 - **Item 15, RPO/RTO (E10):** RPO 24 h, RTO 4 h, paper attendance in parallel; verified by the recovery drill; reassessed before paper stops.
 - **Item 20:** Phases 1 and 2 formally accepted; the employee ID requirement stays mandatory before the initial production deployment; untested functionality is not classified as passed.
 - **Item 21:** G1–G10, O1–O7 and the accuracy requirements approved as criteria; no gate is passed by this.
@@ -1133,6 +1133,17 @@ After PR #81 merged (main `862d443`), the Owner approved decisions ID-1 to ID-5 
 - **Not changed:** attendance eligibility (an ID without a PIN is not kiosk-eligible; an ID gives no assignment or policy), permissions other than the new correction rule, PIN rules other than the ID-repetition check, and payroll.
 - **Owner follow-up decisions (2026-12-25) and the remaining operator step:** EMPLOYEE-ID.md §9.
 - **Unchanged:** repository public; $0 testing; synthetic data; no deployment; no merge without separate Owner authorization; every gate's status.
+
+## 0as. Item 14 amended: Option D without a hard spending limit (2026-12-26)
+
+DECIDED by the Owner (recorded in DECISIONS.md, "Railway spending controls amended"; RAILWAY-DEPLOYMENT-CHECKLIST.md §1.2, identical to INITIAL-DEPLOYMENT-PLAN.md §10.3). Supersedes the US$25 hard-limit requirement of item 14 (§0ao, 2026-12-25), which stays on record.
+
+- **Decision:** no Railway hard spending limit, because the hard limit applies to the Owner's entire workspace, including the separate existing SIS project, and the Owner does not want either application automatically interrupted because of combined resource usage.
+- **Retained:** the existing workspace usage alerts (already configured by the Owner); replica limits on each HRMS service (proposed: `api`, `web` and PostgreSQL each 1 vCPU and 1 GB, adjusted from synthetic-phase usage); minimal infrastructure (three services, one environment); the existing Hobby subscription with no plan upgrade; regular usage monitoring.
+- **Monitoring:** HRMS resource usage checked on the HRMS project's own usage page daily during the first two weeks of actual production operation, then weekly. The alerts are workspace-wide and include SIS, so they cannot isolate HRMS and may fire because of SIS usage.
+- **Residual financial risk (recorded):** no automatic spending cutoff; an anomaly is stopped only by the Owner acting on an alert or a usage check. Compute is bounded only by the replica limits, at most about 3 × ($20 + $10) = US$90 a month if all three services ran at their caps for a whole billing cycle; storage and backups add a few dollars; network egress is not capped ($0.05 per GB; for example, 1 TB is about US$50). Expected usage stays about US$6–12 a month. Taxes and card fees extra.
+- **Response:** on an alert or unexpected usage the Owner checks HRMS project usage the same day; stopping or scaling down an HRMS service is the Owner's manual decision, with the paper attendance procedure while it is down; SIS is never modified.
+- **Not authorized:** provisioning, deployment, paid testing, a subscription upgrade, SIS changes or Railway setting changes. All other mandatory release and acceptance gates are unchanged; no gate is passed by this decision.
 
 ## 1. Decisions
 

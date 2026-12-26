@@ -513,7 +513,7 @@ The runtime password is long-lived (rotated by the administrator with `\password
 `DATABASE_URL` update, e.g. after a suspected leak); the superuser's stays in the PostgreSQL
 service.
 
-**Variants compared (cost under Option D: Hobby, $15 alert, $25 hard limit; nothing provisioned):**
+**Variants compared (cost under Option D as amended 2026-12-26: Hobby, existing workspace usage alerts, no hard limit; nothing provisioned):**
 
 | Variant                                                                                            | Removes                                                            | Leaves                                                                                                                                                                | Cost                                                                                                                                                                                            |
 | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
