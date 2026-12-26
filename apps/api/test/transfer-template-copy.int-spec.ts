@@ -19,7 +19,7 @@ import { addDays, torontoToday } from './support/work.js';
  * DRAFT template copy (R4.5, `applyTemplates`) starts after the source template's last
  * materialized date, so activating it can never recreate duties that the transfer moved,
  * that started, or that were cancelled. Real API, PostgreSQL 17, its own scratch database and a
- * manual clock (advanced in the last test). Synthetic data only.
+ * manual clock (moved in the last two tests). Synthetic data only.
  */
 describe('program transfer: template copy boundaries (P38C-T1; PostgreSQL, scratch database)', () => {
   let scratch: ScratchDatabase;
@@ -273,16 +273,24 @@ describe('program transfer: template copy boundaries (P38C-T1; PostgreSQL, scrat
       templatesCancelled: 2,
       templatesCopied: 3,
     });
-    // The short template's future Saturdays moved as duties (none dropped).
-    const saturdaysBefore = await prisma.shiftOccurrence.count({
-      where: { templateId: short.id, localDate: { gt: new Date(`${today}T00:00:00Z`) } },
-    });
-    expect(saturdaysBefore).toBeGreaterThan(0);
-    const movedSaturdays = await prisma.$queryRaw<{ n: bigint }[]>`
-      SELECT count(*) AS n FROM shift_occurrences
+    // The short template's Saturdays that had not started moved as duties (none dropped). A
+    // transfer moves every duty that has not started at the transfer instant (the app clock),
+    // including one later today, so the expected dates come from start times, not from "dates
+    // after today" (that undercounted when the suite ran on a Saturday before 10:00 Toronto time).
+    const notStarted = await prisma.$queryRaw<{ local_date: Date }[]>`
+      SELECT local_date FROM shift_occurrences
+      WHERE template_id = ${short.id}::uuid
+        AND least(start_at, coalesce(published_start_at, start_at)) > ${clock.now()}::timestamptz
+      ORDER BY local_date`;
+    expect(notStarted.length).toBeGreaterThan(0);
+    const movedSaturdays = await prisma.$queryRaw<{ local_date: Date }[]>`
+      SELECT local_date FROM shift_occurrences
       WHERE assignment_id = ${w.assignment}::uuid AND program_id = ${w.to}::uuid
-        AND status <> 'CANCELLED' AND local_start_time = '10:00'::time`;
-    expect(Number(movedSaturdays[0]?.n)).toBe(saturdaysBefore);
+        AND status <> 'CANCELLED' AND local_start_time = '10:00'::time
+      ORDER BY local_date`;
+    expect(movedSaturdays.map((r) => iso(r.local_date))).toEqual(
+      notStarted.map((r) => iso(r.local_date)),
+    );
     expect(await duplicates(w.person)).toEqual([]);
     expect(await s.violations()).toEqual([]);
   });
@@ -703,6 +711,86 @@ describe('program transfer: template copy boundaries (P38C-T1; PostgreSQL, scrat
     expect(before.length).toBeGreaterThan(0);
     expect(after.length).toBeGreaterThan(0);
     expect(before.at(-1)?.startAt.getUTCHours()).not.toBe(after[0]?.startAt.getUTCHours());
+    expect(await s.violations()).toEqual([]);
+  });
+
+  it('8 (clock set to a known hour): a duty later the same day that has not started moves with the transfer; one that already ran that day stays', async () => {
+    // Deterministic on any day and at any hour. The app clock is set to 12:00 Toronto time on
+    // the previous local date, between a duty that ran at 11:00 and one that starts at 13:00
+    // that day. The instant is in the real past on purpose: the database guard falls back to
+    // its own time when the app clock is ahead of it (assignment_transition_cut), and duties left
+    // in the old program must really have started by then.
+    const offset = (date: string) => {
+      const name = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Toronto',
+        timeZoneName: 'shortOffset',
+      })
+        .formatToParts(new Date(`${date}T12:00:00Z`))
+        .find((x) => x.type === 'timeZoneName')?.value;
+      const m = /^GMT([+-]\d+)$/.exec(name ?? '');
+      if (!m) throw new Error(`unexpected Toronto offset ${name}`);
+      return Number(m[1]);
+    };
+    const target = addDays(
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(new Date()),
+      -1,
+    );
+    // Earlier tests moved the clock forward; ManualClock.advance also accepts a negative step.
+    const setTo = (hhmm: string) =>
+      clock.advance(
+        Date.parse(`${target}T${hhmm}:00Z`) - offset(target) * 3_600_000 - clock.nowMs(),
+      );
+    const torontoTime = () =>
+      new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'America/Toronto',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).format(clock.now());
+    // 10:00: both of the day's duties are still in the future when the templates are activated.
+    setTo('10:00');
+    expect(torontoTime()).toBe('10:00');
+    // Sessions created at another clock time are not reused.
+    owner = await actorWith(app, ['OWNER']);
+    const weekday = new Date(`${target}T12:00:00Z`).getUTCDay() || 7;
+    const w = await world();
+    const ran = await activeTemplate(w.assignment, {
+      weekdays: [weekday],
+      startDate: addDays(target, -7),
+      localStartTime: '11:00',
+      localEndTime: '11:30',
+    });
+    const later = await activeTemplate(w.assignment, {
+      weekdays: [weekday],
+      startDate: addDays(target, -7),
+      localStartTime: '13:00',
+      localEndTime: '14:00',
+    });
+    // 12:00: the 11:00 duty has run; the 13:00 duty has not started.
+    setTo('12:00');
+    expect(torontoTime()).toBe('12:00');
+    owner = await actorWith(app, ['OWNER']);
+    const onTarget = (templateId: string) =>
+      prisma.$queryRaw<{ id: string; program_id: string; status: string }[]>`
+        SELECT id, program_id, status::text AS status FROM shift_occurrences
+        WHERE template_id = ${templateId}::uuid AND local_date = ${target}::date`;
+    const [ranBefore] = await onTarget(ran.id);
+    expect(ranBefore?.program_id).toBe(w.from);
+    expect(await onTarget(later.id)).toHaveLength(1);
+    s.ok(await resolve(owner, w.assignment, w.to), 200);
+    const liveOnTarget = (start: string, programId: string) =>
+      prisma.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM shift_occurrences
+        WHERE assignment_id = ${w.assignment}::uuid AND program_id = ${programId}::uuid
+          AND local_date = ${target}::date AND local_start_time = ${start}::time
+          AND status <> 'CANCELLED'`;
+    // The 13:00 duty that day had not started: it is now a live duty in the new program, once.
+    expect(Number((await liveOnTarget('13:00', w.to))[0]?.n)).toBe(1);
+    expect(Number((await liveOnTarget('13:00', w.from))[0]?.n)).toBe(0);
+    // The 11:00 duty already ran: it is not moved and keeps its program and status.
+    expect(Number((await liveOnTarget('11:00', w.to))[0]?.n)).toBe(0);
+    expect((await onTarget(ran.id)).find((r) => r.id === ranBefore?.id)).toEqual(ranBefore);
+    expect(await duplicates(w.person)).toEqual([]);
     expect(await s.violations()).toEqual([]);
   });
 });
