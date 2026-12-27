@@ -344,8 +344,20 @@ describe('realIpAddress (X-Real-IP, WEB_CLIENT_IP_HEADER=x-real-ip)', () => {
     expect(realIpAddress('198.51.100.7')).toBe('198.51.100.7');
     expect(realIpAddress(' 198.51.100.7 ')).toBe('198.51.100.7');
     expect(realIpAddress('2001:db8::1')).toBe('2001:db8::1');
-    expect(realIpAddress('2001:DB8:0:0:0:0:0:1')).toBe('2001:DB8:0:0:0:0:0:1');
-    expect(realIpAddress('::ffff:198.51.100.7')).toBe('::ffff:198.51.100.7');
+  });
+
+  it('returns one canonical spelling per address (no alias keys for one client)', () => {
+    expect(realIpAddress('2001:DB8:0:0:0:0:0:1')).toBe('2001:db8::1');
+    expect(realIpAddress('2001:0db8:0000::0001')).toBe('2001:db8::1');
+    for (const mapped of [
+      '::ffff:198.51.100.7',
+      '::FFFF:198.51.100.7',
+      '0:0:0:0:0:ffff:198.51.100.7',
+      '::ffff:c633:6407',
+    ]) {
+      expect(realIpAddress(mapped)).toBe('198.51.100.7');
+    }
+    expect(realIpAddress('::ffff:102:304')).toBe('1.2.3.4');
   });
 
   it.each([
@@ -358,6 +370,7 @@ describe('realIpAddress (X-Real-IP, WEB_CLIENT_IP_HEADER=x-real-ip)', () => {
     ['an address with a port', '198.51.100.7:443'],
     ['a bracketed IPv6 address', '[2001:db8::1]'],
     ['an IPv6 zone', 'fe80::1%eth0'],
+    ['an IPv4 octet with a leading zero', '198.051.100.7'],
     ['a hostname', 'evil.example'],
     ['a CIDR', '198.51.100.0/24'],
     ['an out-of-range octet', '198.51.100.256'],
@@ -409,6 +422,31 @@ describe('forward with clientIpHeader (client address source)', () => {
     expect(
       (await send({ ...forged, 'x-real-ip': '203.0.113.7, 198.51.100.7' }, realIpMode)).xff,
     ).toBeNull();
+  });
+
+  it('x-real-ip mode warns (count only, never the value) when no address is usable', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
+      await send({ 'x-real-ip': '203.0.113.99, 203.0.113.98' }, realIpMode);
+      await send({}, realIpMode);
+      expect(warn).toHaveBeenCalledTimes(1); // at most once a minute
+      vi.setSystemTime(new Date('2030-01-01T00:01:00Z'));
+      await send({}, realIpMode);
+      expect(warn).toHaveBeenCalledTimes(2);
+      const lines = warn.mock.calls.map((call) => String(call[0]));
+      expect(lines[1]).toMatch(/without a usable X-Real-IP.*total since start: \d+\)$/);
+      expect(lines.join('\n')).not.toContain('203.0.113.9');
+      // A usable address, or the default mode, never warns.
+      await send({ 'x-real-ip': '198.51.100.7' }, realIpMode);
+      vi.setSystemTime(new Date('2030-01-01T00:02:00Z'));
+      await send({}, { trustedProxyHops: 1 });
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it('a duplicated X-Real-IP header is rejected, not resolved to either value', async () => {
@@ -526,8 +564,9 @@ describe('kiosk device routes (Batch 4.7A forwarding boundary)', () => {
     expect(await sendKiosk({ 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '203.0.113.7' })).toBe(
       '198.51.100.7',
     );
-    // Unusable X-Real-IP: nothing forwarded, so the API sees this server (never on an IOK
-    // network) and the network check flags or refuses rather than trusting a forged value.
+    // Unusable X-Real-IP: nothing forwarded, so the API sees this server's own address instead
+    // of a forged one. Whether that is flagged depends on the kiosk's allowlist: one that
+    // covers the web server's private range would not flag it (docs/DEPLOYMENT.md, D-4).
     expect(await sendKiosk({ 'x-forwarded-for': '203.0.113.7' })).toBeNull();
     expect(
       await sendKiosk({
