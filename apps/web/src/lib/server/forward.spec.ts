@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   bodyLimitFor,
   clientAddress,
+  realIpAddress,
   forward,
+  type ForwardOptions,
   isKioskPath,
   KIOSK_DEVICE_ROUTES,
   MAX_BODY_BYTES,
@@ -337,6 +339,108 @@ describe('clientAddress (X-Forwarded-For trust boundary)', () => {
   });
 });
 
+describe('realIpAddress (X-Real-IP, WEB_CLIENT_IP_HEADER=x-real-ip)', () => {
+  it('accepts exactly one IPv4 or IPv6 literal', () => {
+    expect(realIpAddress('198.51.100.7')).toBe('198.51.100.7');
+    expect(realIpAddress(' 198.51.100.7 ')).toBe('198.51.100.7');
+    expect(realIpAddress('2001:db8::1')).toBe('2001:db8::1');
+    expect(realIpAddress('2001:DB8:0:0:0:0:0:1')).toBe('2001:DB8:0:0:0:0:0:1');
+    expect(realIpAddress('::ffff:198.51.100.7')).toBe('::ffff:198.51.100.7');
+  });
+
+  it.each([
+    ['missing', null],
+    ['empty', ''],
+    ['blank', '   '],
+    ['a list (forged, real)', '203.0.113.7, 198.51.100.7'],
+    ['a duplicated header as joined by Fetch', '198.51.100.7, 198.51.100.7'],
+    ['a list without space', '203.0.113.7,198.51.100.7'],
+    ['an address with a port', '198.51.100.7:443'],
+    ['a bracketed IPv6 address', '[2001:db8::1]'],
+    ['an IPv6 zone', 'fe80::1%eth0'],
+    ['a hostname', 'evil.example'],
+    ['a CIDR', '198.51.100.0/24'],
+    ['an out-of-range octet', '198.51.100.256'],
+    ['a short IPv4', '198.51.100'],
+    ['an overlong value', `${'0'.repeat(40)}::1:2:3`],
+    ['the word unknown', 'unknown'],
+  ])('rejects %s', (_label, value) => {
+    expect(realIpAddress(value)).toBeNull();
+  });
+});
+
+describe('forward with clientIpHeader (client address source)', () => {
+  const send = async (headers: Record<string, string>, options: ForwardOptions) => {
+    const fetchImpl = stubFetch(new Response('{}'));
+    await forward(
+      new Request('http://localhost:3000/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: '{}',
+      }),
+      ['auth', 'login'],
+      API,
+      fetchImpl,
+      options,
+    );
+    const sent = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers);
+    return { xff: sent.get('x-forwarded-for'), realIp: sent.get('x-real-ip') };
+  };
+  const realIpMode: ForwardOptions = { trustedProxyHops: 1, clientIpHeader: 'x-real-ip' };
+
+  it('x-real-ip mode forwards the X-Real-IP address and ignores X-Forwarded-For', async () => {
+    expect(
+      await send(
+        { 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '203.0.113.7, 192.0.2.50' },
+        realIpMode,
+      ),
+    ).toEqual({ xff: '198.51.100.7', realIp: null });
+    expect(await send({ 'x-real-ip': '2001:db8::7' }, realIpMode)).toEqual({
+      xff: '2001:db8::7',
+      realIp: null,
+    });
+  });
+
+  it('x-real-ip mode never falls back to X-Forwarded-For when X-Real-IP is unusable', async () => {
+    const forged = { 'x-forwarded-for': '203.0.113.7, 198.51.100.7' };
+    expect((await send(forged, realIpMode)).xff).toBeNull();
+    expect((await send({ ...forged, 'x-real-ip': '' }, realIpMode)).xff).toBeNull();
+    expect((await send({ ...forged, 'x-real-ip': 'garbage' }, realIpMode)).xff).toBeNull();
+    expect(
+      (await send({ ...forged, 'x-real-ip': '203.0.113.7, 198.51.100.7' }, realIpMode)).xff,
+    ).toBeNull();
+  });
+
+  it('a duplicated X-Real-IP header is rejected, not resolved to either value', async () => {
+    const fetchImpl = stubFetch(new Response('{}'));
+    const headers = new Headers();
+    headers.append('x-real-ip', '203.0.113.7');
+    headers.append('x-real-ip', '198.51.100.7');
+    await forward(
+      new Request('http://localhost:3000/api/v1/auth/login', {
+        method: 'POST',
+        headers,
+        body: '{}',
+      }),
+      ['auth', 'login'],
+      API,
+      fetchImpl,
+      realIpMode,
+    );
+    expect(new Headers(fetchImpl.mock.calls[0]?.[1]?.headers).get('x-forwarded-for')).toBeNull();
+  });
+
+  it('the default mode is unchanged and ignores X-Real-IP entirely', async () => {
+    const both = { 'x-real-ip': '203.0.113.7', 'x-forwarded-for': '6.6.6.6, 198.51.100.7' };
+    expect((await send(both, { trustedProxyHops: 1 })).xff).toBe('198.51.100.7');
+    expect((await send(both, { trustedProxyHops: 1, clientIpHeader: 'x-forwarded-for' })).xff).toBe(
+      '198.51.100.7',
+    );
+    expect((await send(both, { trustedProxyHops: 0 })).xff).toBeNull();
+    expect((await send({ 'x-real-ip': '203.0.113.7' }, { trustedProxyHops: 1 })).xff).toBeNull();
+  });
+});
+
 describe('kiosk device routes (Batch 4.7A forwarding boundary)', () => {
   // Synthetic, format-valid values: the API verifies them; the forwarder only relays them.
   const DEVICE = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b';
@@ -402,6 +506,35 @@ describe('kiosk device routes (Batch 4.7A forwarding boundary)', () => {
     expect(sent.has('x-kiosk-extra')).toBe(false);
     expect(sent.has('x-forwarded-for')).toBe(false);
     expect(new Uint8Array(init?.body as ArrayBuffer)).toEqual(new TextEncoder().encode(raw));
+  });
+
+  it('x-real-ip mode gives kiosk routes the edge-reported address, never a forged one', async () => {
+    const sendKiosk = async (extra: Record<string, string>) => {
+      const fetchImpl = stubFetch(new Response('{}'));
+      const { 'x-kiosk-nonce': _n, 'x-kiosk-interaction': _i, ...headers } = kioskHeaders;
+      await forward(
+        new Request('http://localhost:3000/api/v1/kiosk/nonce', {
+          headers: { ...headers, ...extra },
+        }),
+        ['kiosk', 'nonce'],
+        API,
+        fetchImpl,
+        { trustedProxyHops: 1, clientIpHeader: 'x-real-ip' },
+      );
+      return new Headers(fetchImpl.mock.calls[0]![1]!.headers).get('x-forwarded-for');
+    };
+    expect(await sendKiosk({ 'x-real-ip': '198.51.100.7', 'x-forwarded-for': '203.0.113.7' })).toBe(
+      '198.51.100.7',
+    );
+    // Unusable X-Real-IP: nothing forwarded, so the API sees this server (never on an IOK
+    // network) and the network check flags or refuses rather than trusting a forged value.
+    expect(await sendKiosk({ 'x-forwarded-for': '203.0.113.7' })).toBeNull();
+    expect(
+      await sendKiosk({
+        'x-real-ip': '203.0.113.7, 198.51.100.7',
+        'x-forwarded-for': '203.0.113.7',
+      }),
+    ).toBeNull();
   });
 
   it('relays a signed GET without a body (nonce)', async () => {

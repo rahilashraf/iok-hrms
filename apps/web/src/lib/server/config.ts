@@ -30,6 +30,17 @@ export function webTrustedProxyHops(): number {
 }
 
 /**
+ * Which request header carries the browser's address (see `forward.ts`):
+ * `x-forwarded-for` (default; with WEB_TRUSTED_PROXY_HOPS) or `x-real-ip` (Railway's edge).
+ */
+export function webClientIpHeader(): 'x-forwarded-for' | 'x-real-ip' {
+  const raw = process.env.WEB_CLIENT_IP_HEADER;
+  if (raw === undefined || raw === '') return 'x-forwarded-for';
+  if (raw === 'x-forwarded-for' || raw === 'x-real-ip') return raw;
+  throw new Error('WEB_CLIENT_IP_HEADER must be x-forwarded-for or x-real-ip');
+}
+
+/**
  * Startup check of the web server's own settings (run once from `instrumentation.ts`).
  * Messages name the variable and the rule, never the value.
  *
@@ -64,6 +75,15 @@ export function serverConfigProblems(env: NodeJS.ProcessEnv = process.env): stri
     }
   } else if (!/^[0-5]$/.test(hops)) {
     problems.push('WEB_TRUSTED_PROXY_HOPS must be a whole number from 0 to 5');
+  }
+  const header = env.WEB_CLIENT_IP_HEADER;
+  if (header !== undefined && header !== '') {
+    if (header !== 'x-forwarded-for' && header !== 'x-real-ip') {
+      problems.push('WEB_CLIENT_IP_HEADER must be x-forwarded-for or x-real-ip');
+    } else if (header === 'x-real-ip' && !(hops !== undefined && /^[1-5]$/.test(hops))) {
+      // x-real-ip is only meaningful behind a trusted edge proxy; with 0 hops nothing is trusted.
+      problems.push('WEB_CLIENT_IP_HEADER=x-real-ip requires WEB_TRUSTED_PROXY_HOPS of 1 or more');
+    }
   }
   return problems;
 }

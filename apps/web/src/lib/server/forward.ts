@@ -118,9 +118,38 @@ export function clientAddress(forwardedFor: string | null, trustedHops: number):
   return isIP(candidate) ? candidate : null;
 }
 
+/**
+ * The browser's address from a single-valued `X-Real-IP` header set by the edge proxy, or null.
+ *
+ * Railway's edge documents `X-Real-IP` as the client's remote address; its `X-Forwarded-For`
+ * chain ends in a Railway proxy address instead (production finding, D-4/D-8). Only exactly one
+ * IPv4 or IPv6 literal is accepted. Anything else (missing, empty, a list or a duplicated header,
+ * which Fetch joins with ", ", a port, an IPv6 zone or brackets) yields null: nothing is forwarded
+ * and the API falls back to this server as the client (one shared, stricter bucket; never an
+ * address the caller chose). There is deliberately no fallback to `X-Forwarded-For`.
+ *
+ * This trusts the edge to overwrite any client-supplied `X-Real-IP`; that must be verified on
+ * the deployment (docs/DEPLOYMENT.md, D-4) before this mode is relied on.
+ */
+export function realIpAddress(value: string | null): string | null {
+  if (value === null) return null;
+  const candidate = value.trim();
+  if (candidate === '' || candidate.length > 45) return null;
+  if (!/^[0-9A-Fa-f.:]+$/.test(candidate)) return null;
+  return isIP(candidate) ? candidate : null;
+}
+
+/** Where the client address comes from (WEB_CLIENT_IP_HEADER). */
+export type ClientIpHeader = 'x-forwarded-for' | 'x-real-ip';
+
 export interface ForwardOptions {
   /** Proxies in front of this app whose X-Forwarded-For entries are trusted (Railway: 1). */
   readonly trustedProxyHops?: number;
+  /**
+   * `x-forwarded-for` (default): the `trustedProxyHops`-th entry from the right.
+   * `x-real-ip`: only a single valid address in `X-Real-IP`; `X-Forwarded-For` is ignored.
+   */
+  readonly clientIpHeader?: ClientIpHeader;
 }
 
 export const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE']);
@@ -243,10 +272,10 @@ export async function forward(
       if (value !== null) headers.set(name, value);
     }
   }
-  const client = clientAddress(
-    request.headers.get('x-forwarded-for'),
-    options.trustedProxyHops ?? 0,
-  );
+  const client =
+    options.clientIpHeader === 'x-real-ip'
+      ? realIpAddress(request.headers.get('x-real-ip'))
+      : clientAddress(request.headers.get('x-forwarded-for'), options.trustedProxyHops ?? 0);
   if (client) headers.set('x-forwarded-for', client);
 
   let body: ArrayBuffer | undefined;
