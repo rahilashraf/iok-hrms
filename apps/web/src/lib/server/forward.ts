@@ -118,9 +118,70 @@ export function clientAddress(forwardedFor: string | null, trustedHops: number):
   return isIP(candidate) ? candidate : null;
 }
 
+/**
+ * The browser's address from a single-valued `X-Real-IP` header set by the edge proxy, or null.
+ *
+ * Railway's edge documents `X-Real-IP` as the client's remote address; its `X-Forwarded-For`
+ * chain ends in a Railway proxy address instead (production finding, D-4/D-8). Only exactly one
+ * IPv4 or IPv6 literal is accepted. Anything else (missing, empty, a list or a duplicated header,
+ * which Fetch joins with ", ", a port, an IPv6 zone or brackets) yields null: nothing is forwarded
+ * and the API falls back to this server as the client (one shared, stricter bucket; never an
+ * address the caller chose). There is deliberately no fallback to `X-Forwarded-For`.
+ *
+ * This trusts the edge to overwrite any client-supplied `X-Real-IP`; that must be verified on
+ * the deployment (docs/DEPLOYMENT.md, D-4) before this mode is relied on.
+ */
+export function realIpAddress(value: string | null): string | null {
+  if (value === null) return null;
+  const candidate = value.trim();
+  if (candidate === '' || candidate.length > 45) return null;
+  if (!/^[0-9A-Fa-f.:]+$/.test(candidate)) return null;
+  const family = isIP(candidate);
+  if (family === 4) return candidate;
+  if (family !== 6) return null;
+  // One spelling per address, so aliases of one client cannot be separate rate-limit keys:
+  // the WHATWG URL parser compresses and lower-cases IPv6, and an IPv4-mapped address
+  // (`::ffff:1.2.3.4`, `::ffff:102:304`, `0:0:0:0:0:ffff:1.2.3.4`) becomes plain IPv4.
+  const canonical = new URL(`http://[${candidate}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+  if (!mapped) return canonical;
+  const high = parseInt(mapped[1]!, 16);
+  const low = parseInt(mapped[2]!, 16);
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
+
+const MISSING_REAL_IP_REPORT_MS = 60_000;
+let missingRealIp = 0;
+let missingRealIpReportedAt = Number.NEGATIVE_INFINITY;
+
+/**
+ * In `x-real-ip` mode a request without a usable `X-Real-IP` is not refused (it falls back to
+ * the shared web-server bucket), but if the edge ever stops setting the header, every user
+ * would share one rate-limit bucket. Count it and warn at most once a minute; the log line
+ * carries the running count only, never the header value.
+ */
+function noteMissingRealIp(): void {
+  missingRealIp += 1;
+  const now = Date.now();
+  if (now - missingRealIpReportedAt < MISSING_REAL_IP_REPORT_MS) return;
+  missingRealIpReportedAt = now;
+  // eslint-disable-next-line no-console -- server-side operational signal for Railway's log (count only)
+  console.warn(
+    `[web] WEB_CLIENT_IP_HEADER=x-real-ip: request without a usable X-Real-IP, no client address forwarded (total since start: ${missingRealIp})`,
+  );
+}
+
+/** Where the client address comes from (WEB_CLIENT_IP_HEADER). */
+export type ClientIpHeader = 'x-forwarded-for' | 'x-real-ip';
+
 export interface ForwardOptions {
   /** Proxies in front of this app whose X-Forwarded-For entries are trusted (Railway: 1). */
   readonly trustedProxyHops?: number;
+  /**
+   * `x-forwarded-for` (default): the `trustedProxyHops`-th entry from the right.
+   * `x-real-ip`: only a single valid address in `X-Real-IP`; `X-Forwarded-For` is ignored.
+   */
+  readonly clientIpHeader?: ClientIpHeader;
 }
 
 export const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PATCH', 'PUT', 'DELETE']);
@@ -243,11 +304,12 @@ export async function forward(
       if (value !== null) headers.set(name, value);
     }
   }
-  const client = clientAddress(
-    request.headers.get('x-forwarded-for'),
-    options.trustedProxyHops ?? 0,
-  );
+  const realIpMode = options.clientIpHeader === 'x-real-ip';
+  const client = realIpMode
+    ? realIpAddress(request.headers.get('x-real-ip'))
+    : clientAddress(request.headers.get('x-forwarded-for'), options.trustedProxyHops ?? 0);
   if (client) headers.set('x-forwarded-for', client);
+  else if (realIpMode) noteMissingRealIp();
 
   let body: ArrayBuffer | undefined;
   if (method !== 'GET' && method !== 'HEAD') {

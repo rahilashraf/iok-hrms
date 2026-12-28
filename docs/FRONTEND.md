@@ -95,6 +95,7 @@ you through Google Authenticator enrollment.
 | ------------------------- | ---------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `API_INTERNAL_URL`        | web server | `http://127.0.0.1:3001` | Private origin of the API (scheme, host and port only; validated). Read only on the server and never sent to browsers. |
 | `WEB_TRUSTED_PROXY_HOPS`  | web server | `0`                     | Proxies in front of the web app whose `X-Forwarded-For` entry is believed (Railway: `1`). See the forwarding section.  |
+| `WEB_CLIENT_IP_HEADER`    | web server | `x-forwarded-for`       | `x-real-ip` on Railway: forward only a single valid `X-Real-IP` address; `X-Forwarded-For` ignored. Needs hops ≥ 1.    |
 | `PORT`                    | web server | `3000`                  | `next start` port (Railway sets it)                                                                                    |
 | `NEXT_TELEMETRY_DISABLED` | web server | —                       | Set to `1` to disable Next.js telemetry                                                                                |
 | `E2E_DATABASE_URL`        | tests      | `DATABASE_URL` or local | Server and credentials for the disposable `iok_hrms_e2e_test` database                                                 |
