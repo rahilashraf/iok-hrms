@@ -19,6 +19,9 @@ export function proxy(request: NextRequest): NextResponse {
     "img-src 'self' data: blob:",
     "font-src 'self'",
     "connect-src 'self'",
+    // The kiosk's network-only service worker (/kiosk-sw.js). Explicit because worker-src would
+    // otherwise fall back to script-src, where 'strict-dynamic' disables 'self'.
+    "worker-src 'self'",
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",

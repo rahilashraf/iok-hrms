@@ -7,7 +7,14 @@ import { KioskApp } from '@/components/kiosk/kiosk-app';
  * (signed requests) and each person identifies with their employee ID and PIN for one
  * short interaction; a PIN never creates a web session.
  */
-export const metadata: Metadata = { title: 'Attendance kiosk' };
+export const metadata: Metadata = {
+  title: 'Attendance kiosk',
+  // Installable kiosk (IOK Attendance PWA). Only this page links a manifest: the administrative
+  // application is not installable.
+  manifest: '/kiosk/manifest.webmanifest',
+  icons: { icon: '/kiosk/icon-192.png', apple: '/kiosk/icon-192.png' },
+  applicationName: 'IOK Attendance',
+};
 
 export const viewport: Viewport = {
   width: 'device-width',
