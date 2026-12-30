@@ -2,15 +2,20 @@
 
 import {
   attendanceIdentitySchema,
-  issuePinResponseSchema,
+  type IssuePinRequest,
+  issuePinRequestSchema,
+  issuePinResultSchema,
+  KIOSK_PIN_MAX_DIGITS,
   KIOSK_ROUTES,
   personDetailSchema,
   personListResponseSchema,
+  trivialPinReason,
 } from '@iok/contracts';
 import { KeyRound, Lock, LockOpen, Pause, Play, Search } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useState } from 'react';
+import { PIN_INPUT } from '@/components/attendance/pin-form';
 import { PolicyReason, policyReasonProblem } from '@/components/attendance/policies/policy-ui';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -165,7 +170,7 @@ export function PinPerson({ personId }: { personId: string }) {
     attendanceIdentitySchema,
   );
   const [op, setOp] = useState<Op | null>(null);
-  const pinRequest = usePendingSecretRequest<{ reason: string }>();
+  const pinRequest = usePendingSecretRequest<IssuePinRequest>();
   const [notice, setNotice] = useState<string | null>(null);
   const id = identity.data;
 
@@ -305,10 +310,17 @@ export function PinPerson({ personId }: { personId: string }) {
         <IssuePinDialog
           personId={personId}
           name={name}
+          employeeId={id.attendanceNumber}
           reset={ops.pin === 'RESET'}
           request={pinRequest}
           onClose={() => setOp(null)}
-          onDone={() => done('The new PIN was shown once.')}
+          onDone={(custom) =>
+            done(
+              custom
+                ? 'The custom PIN is set. It is not shown again or stored in readable form.'
+                : 'The new PIN was shown once.',
+            )
+          }
           onReload={reload}
         />
       ) : null}
@@ -326,15 +338,22 @@ export function PinPerson({ personId }: { personId: string }) {
   );
 }
 
+const digitsOnly = (value: string) => value.replace(/\D/g, '').slice(0, KIOSK_PIN_MAX_DIGITS);
+
 /**
- * Issue or reset a PIN (P4-D4): the server generates a random PIN and returns it once. Sent with
- * an idempotency key: after an unknown outcome the same request is sent again unchanged; a
- * completed one is refused as a replay (`409 REPLAY_NOT_ALLOWED`), because the PIN is never
- * stored in readable form. Issuing another PIN after that is a new, explicit request.
+ * Issue or reset a PIN (P4-D4): the server generates a random six-digit PIN and returns it once.
+ * An **Owner** may instead enter a 4- to 6-digit PIN of their choice, typed twice (Owner decision
+ * 2026-12-30); the API refuses it from anyone else. A custom PIN is never echoed back.
+ *
+ * Sent with an idempotency key: after an unknown outcome the same request is sent again
+ * unchanged; a completed one is refused as a replay (`409 REPLAY_NOT_ALLOWED`), because the PIN
+ * is never stored in readable form. Issuing another PIN after that is a new, explicit request.
+ * The typed PIN lives only in this dialog's memory and is cleared when it closes.
  */
 function IssuePinDialog({
   personId,
   name,
+  employeeId,
   reset,
   request,
   onClose,
@@ -343,22 +362,31 @@ function IssuePinDialog({
 }: {
   personId: string;
   name: string;
+  employeeId: string | null;
   reset: boolean;
-  request: PendingSecretRequest<{ reason: string }>;
+  request: PendingSecretRequest<IssuePinRequest>;
   onClose: () => void;
-  onDone: () => void;
+  onDone: (custom: boolean) => void;
   onReload: () => void;
 }) {
-  const { csrfToken } = useSession();
+  const { csrfToken, isOwner } = useSession();
   const action = useAction();
   const { operation, pending, setPending } = request;
   const [reason, setReason] = useState(pending?.reason ?? '');
+  const [mode, setMode] = useState<'generated' | 'custom'>(
+    pending?.customPin !== undefined ? 'custom' : 'generated',
+  );
+  const [customPin, setCustomPin] = useState(pending?.customPin ?? '');
+  const [confirmPin, setConfirmPin] = useState(pending?.customPinConfirmation ?? '');
   const [problem, setProblem] = useState<string | null>(null);
+  const [pinProblem, setPinProblem] = useState<string | null>(null);
+  const [confirmProblem, setConfirmProblem] = useState<string | null>(null);
   const [pin, setPin] = useState<string | null>(null);
-  const [sent, setSent] = useState<{ reason: string } | null>(null);
+  const [sent, setSent] = useState<IssuePinRequest | null>(null);
   useSettleOnError(action.error, sent, request);
   // Until the earlier outcome is known, only the identical request can be sent (same key).
   const unknown = outcomeUnknown(action.error) || (pending !== null && action.error === null);
+  const custom = isOwner && mode === 'custom';
 
   if (pin !== null) {
     return (
@@ -368,17 +396,39 @@ function IssuePinDialog({
         subject={name}
         onDone={() => {
           setPin(null);
-          onDone();
+          onDone(false);
         }}
       />
     );
   }
 
-  const submit = async () => {
-    const body = pending ?? { reason: reason.trim() };
-    const p = policyReasonProblem(body.reason);
+  const check = (): IssuePinRequest | null => {
+    if (pending) return pending;
+    const body: IssuePinRequest = custom
+      ? { reason: reason.trim(), customPin, customPinConfirmation: confirmPin }
+      : { reason: reason.trim() };
+    let p = policyReasonProblem(body.reason);
+    let pinError: string | null = null;
+    let confirmError: string | null = null;
+    if (custom) {
+      const rule = trivialPinReason(customPin, employeeId);
+      if (rule) pinError = `The PIN ${rule}.`;
+      else if (confirmPin !== customPin) confirmError = 'The two PINs do not match.';
+      if (!p && !pinError && !confirmError) {
+        const parsed = issuePinRequestSchema.safeParse(body);
+        const reasonIssue = parsed.error?.issues.find((i) => i.path[0] === 'reason');
+        if (reasonIssue) p = reasonIssue.message;
+      }
+    }
     setProblem(p);
-    if (p) return;
+    setPinProblem(pinError);
+    setConfirmProblem(confirmError);
+    return p || pinError || confirmError ? null : body;
+  };
+
+  const submit = async () => {
+    const body = check();
+    if (!body) return;
     setSent(body);
     const res = await action.run(() =>
       apiRequest(KIOSK_ROUTES.identityPin(personId), {
@@ -386,13 +436,23 @@ function IssuePinDialog({
         csrfToken,
         body,
         idempotencyKey: operation.keyFor(body),
-        schema: issuePinResponseSchema,
+        schema: issuePinResultSchema,
       }),
     );
     if (!res) return;
     operation.reset();
     setPending(null);
-    setPin(res.data.pin);
+    setCustomPin('');
+    setConfirmPin('');
+    if (res.data.pin === null) onDone(true);
+    else setPin(res.data.pin);
+  };
+
+  const close = () => {
+    if (action.busy) return;
+    setCustomPin('');
+    setConfirmPin('');
+    onClose();
   };
 
   return (
@@ -400,12 +460,20 @@ function IssuePinDialog({
       open
       title={reset ? 'Reset the PIN' : 'Issue a PIN'}
       description={
-        reset
-          ? `${name}. The current PIN stops working at once. A new random PIN is shown once. Lockouts are cleared; a suspension is not lifted.`
-          : `${name}. A random PIN is shown once, to hand over privately.`
+        custom
+          ? `${name}. ${reset ? 'The current PIN stops working at once. ' : ''}The PIN you enter is never shown again or stored in readable form.${reset ? ' Lockouts are cleared; a suspension is not lifted.' : ''}`
+          : reset
+            ? `${name}. The current PIN stops working at once. A new random PIN is shown once. Lockouts are cleared; a suspension is not lifted.`
+            : `${name}. A random PIN is shown once, to hand over privately.`
       }
       submitLabel={
-        unknown ? 'Send the same request again' : reset ? 'Reset the PIN' : 'Issue the PIN'
+        unknown
+          ? 'Send the same request again'
+          : custom
+            ? 'Set this PIN'
+            : reset
+              ? 'Reset the PIN'
+              : 'Issue the PIN'
       }
       busy={action.busy}
       error={null}
@@ -420,9 +488,7 @@ function IssuePinDialog({
           />
         ) : null
       }
-      onClose={() => {
-        if (!action.busy) onClose();
-      }}
+      onClose={close}
       onSubmit={() => void submit()}
     >
       {pending !== null && action.error === null ? <PendingSecretNotice what="PIN" /> : null}
@@ -431,6 +497,73 @@ function IssuePinDialog({
           The PIN was changed, but nobody has seen the new one. Reload, then reset the PIN again to
           get a PIN you can hand over.
         </Alert>
+      ) : null}
+      {isOwner ? (
+        <fieldset className="space-y-2" disabled={action.busy || unknown}>
+          <legend className="text-sm font-medium text-ink">How the PIN is chosen</legend>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="radio"
+              name="pin-mode"
+              className="mt-1"
+              checked={mode === 'generated'}
+              onChange={() => {
+                setMode('generated');
+                setCustomPin('');
+                setConfirmPin('');
+                setPinProblem(null);
+                setConfirmProblem(null);
+              }}
+            />
+            <span>
+              <span className="font-medium">Generate a random 6-digit PIN (recommended)</span>
+              <span className="block text-ink-muted">Shown once, to hand over privately.</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="radio"
+              name="pin-mode"
+              className="mt-1"
+              checked={mode === 'custom'}
+              onChange={() => setMode('custom')}
+            />
+            <span>
+              <span className="font-medium">Enter a PIN I choose (4 to 6 digits)</span>
+              <span className="block text-ink-muted">
+                Owner only. Six digits are safer than four. Do not reuse a door, alarm, phone or
+                bank code.
+              </span>
+            </span>
+          </label>
+        </fieldset>
+      ) : null}
+      {custom ? (
+        <>
+          <Field
+            label="New PIN"
+            {...PIN_INPUT}
+            maxLength={KIOSK_PIN_MAX_DIGITS}
+            spellCheck={false}
+            value={customPin}
+            onChange={(e) => setCustomPin(digitsOnly(e.target.value))}
+            hint="4 to 6 digits. Not one digit repeated, not a run like 1234, not part of the employee ID."
+            error={pinProblem}
+            disabled={action.busy || unknown}
+            required
+          />
+          <Field
+            label="Confirm new PIN"
+            {...PIN_INPUT}
+            maxLength={KIOSK_PIN_MAX_DIGITS}
+            spellCheck={false}
+            value={confirmPin}
+            onChange={(e) => setConfirmPin(digitsOnly(e.target.value))}
+            error={confirmProblem}
+            disabled={action.busy || unknown}
+            required
+          />
+        </>
       ) : null}
       <PolicyReason
         value={reason}

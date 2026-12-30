@@ -103,7 +103,10 @@ export function verifyP256(spki: Buffer, data: string, signature: string): boole
   }
 }
 
-/** A random six-digit PIN that is not trivial (P4-D4), from `crypto.randomInt`. */
+/**
+ * A random six-digit PIN that is not trivial (P4-D4), from `crypto.randomInt`. Generated PINs are
+ * always six digits; shorter PINs are only ever chosen by an Owner (custom issuance).
+ */
 export function generatePin(attendanceNumber: string): string {
   for (;;) {
     const pin = String(randomInt(1_000_000)).padStart(6, '0');
@@ -123,7 +126,8 @@ export function numberHmac(pepper: Pepper, attendanceNumber: string): Buffer {
 
 /**
  * `pepper ‖ personId ‖ PIN` as ASCII text: the pepper in hex (64 characters), the UUID (36) and
- * the six digits — fixed widths, so no ambiguity. Text, not raw bytes: the Argon2 binding does not
+ * the 4 to 6 digits — the first two have fixed widths and the PIN comes last, so no ambiguity
+ * (a six-digit PIN hashes exactly as before: existing PINs stay valid). Text, not raw bytes: the Argon2 binding does not
  * round-trip arbitrary non-UTF-8 byte strings between hash and verify (found in testing), so the
  * binary pepper is hex-encoded. The secret entropy is unchanged (256 bits).
  */

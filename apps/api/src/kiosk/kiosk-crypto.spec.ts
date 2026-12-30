@@ -1,5 +1,7 @@
 import { createHash, generateKeyPairSync, randomBytes, sign, webcrypto } from 'node:crypto';
+import { hash as argonHash } from '@node-rs/argon2';
 import { describe, expect, it } from 'vitest';
+import { ARGON2_PARAMETERS } from '../auth/password/password-hasher.js';
 import { KIOSK_CODE_ALPHABET, trivialPinReason } from '@iok/contracts';
 import {
   codeHash,
@@ -128,5 +130,38 @@ describe('kiosk cryptography (Batch 4.2)', () => {
         expect(trivialPinReason(pin, id)).toBeNull();
       }
     }
+  });
+
+  it('custom kiosk PINs: 4-6 digits hash and verify; leading zeros and length matter', async () => {
+    const hasher = new PinHasher();
+    const pepper = { version: 1, key: randomBytes(32) };
+    const person = '01a20076-5e21-7729-ae62-b5c8a237a62b';
+    for (const pin of ['0482', '04829', '048291']) {
+      const stored = await hasher.hash(pepper, person, pin);
+      expect(stored).toMatch(/^\$argon2id\$/);
+      expect(stored).not.toContain(pin);
+      expect(await hasher.verify(stored, pepper, person, pin)).toBe(true);
+      for (const other of [
+        pin.slice(1),
+        `${pin}0`,
+        `0${pin}`.slice(0, 6),
+        pin.replace(/^0/, '9'),
+      ]) {
+        if (other !== pin) expect(await hasher.verify(stored, pepper, person, other)).toBe(false);
+      }
+    }
+  });
+
+  it('a six-digit PIN hashed by the previous release still verifies (no reissue needed)', async () => {
+    const hasher = new PinHasher();
+    const pepper = { version: 1, key: randomBytes(32) };
+    const person = '01a20076-5e21-7729-ae62-b5c8a237a62b';
+    // The previous release's exact input: pepper hex (64) ‖ person UUID (36) ‖ six digits.
+    const previous = await argonHash(
+      `${pepper.key.toString('hex')}${person}482913`,
+      ARGON2_PARAMETERS,
+    );
+    expect(await hasher.verify(previous, pepper, person, '482913')).toBe(true);
+    expect(await hasher.verify(previous, pepper, person, '4829')).toBe(false);
   });
 });

@@ -2,6 +2,7 @@
 
 import {
   KIOSK_ROUTES,
+  KIOSK_SELF_SET_PIN_PATTERN,
   MFA_ROUTES,
   mfaStatusResponseSchema,
   setOwnPinResponseSchema,
@@ -30,7 +31,7 @@ const digits = (value: string) => value.replace(/\D/g, '').slice(0, 6);
  * browser would treat the form as a password change and offer to save the PIN as the account's
  * password. Password managers are asked to ignore them.
  */
-const PIN_INPUT = {
+export const PIN_INPUT = {
   type: 'text',
   inputMode: 'numeric',
   autoComplete: 'off',
@@ -79,7 +80,10 @@ export function KioskPinForm() {
     if (!password) next.currentPassword = 'Enter your current password.';
     if (!/^\d{6}$/.test(code))
       next.totpCode = 'Enter the 6-digit code from your authenticator app.';
-    const rule = trivialPinReason(pin, null);
+    // A self-set PIN stays six digits (4- and 5-digit PINs are set only by an Owner).
+    const rule = KIOSK_SELF_SET_PIN_PATTERN.test(pin)
+      ? trivialPinReason(pin, null)
+      : 'must be six digits';
     if (rule) next.newPin = `The PIN ${rule}.`;
     if (!next.newPin && confirm !== pin) next.confirmPin = 'The two PINs do not match.';
     setErrors(next);
