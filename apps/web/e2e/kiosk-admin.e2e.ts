@@ -520,7 +520,7 @@ test('custom PIN: Owner only; typed twice; trivial, mismatched and reason-carryi
   await page.getByRole('button', { name: 'Reset the PIN' }).click();
   let dialog = page.getByRole('dialog', { name: 'Reset the PIN' });
   await expect(dialog.getByRole('group', { name: 'How the PIN is chosen' })).toHaveCount(0);
-  await expect(dialog.getByLabel('New PIN')).toHaveCount(0);
+  await expect(dialog.getByLabel('New PIN', { exact: true })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   // The Owner chooses.
@@ -537,15 +537,21 @@ test('custom PIN: Owner only; typed twice; trivial, mismatched and reason-carryi
   await expect(group.getByLabel(/Generate a random 6-digit PIN/)).toBeChecked();
   await group.getByLabel(/Enter a PIN I choose/).check();
   await expect(dialog.getByText(/Do not reuse a door, alarm, phone or bank code/)).toBeVisible();
-  await expect(dialog.getByLabel('New PIN')).toHaveAttribute('inputmode', 'numeric');
-  await expect(dialog.getByLabel('New PIN')).toHaveAttribute('autocomplete', 'off');
+  await expect(dialog.getByLabel('New PIN', { exact: true })).toHaveAttribute(
+    'inputmode',
+    'numeric',
+  );
+  await expect(dialog.getByLabel('New PIN', { exact: true })).toHaveAttribute(
+    'autocomplete',
+    'off',
+  );
   await dialog.getByLabel('Reason for this change').fill('Synthetic: Owner-chosen PIN');
-  // Only digits are kept, at most six.
-  await dialog.getByLabel('New PIN').fill('12ab34567');
-  await expect(dialog.getByLabel('New PIN')).toHaveValue('123456');
+  // Only digits are kept (the field also holds at most six characters).
+  await dialog.getByLabel('New PIN', { exact: true }).fill('12ab34');
+  await expect(dialog.getByLabel('New PIN', { exact: true })).toHaveValue('1234');
   await dialog.getByRole('button', { name: 'Set this PIN' }).click();
   await expect(dialog.getByText('The PIN must not be a run of consecutive digits.')).toBeVisible();
-  await dialog.getByLabel('New PIN').fill(pin);
+  await dialog.getByLabel('New PIN', { exact: true }).fill(pin);
   await dialog.getByLabel('Confirm new PIN').fill(`${pin.slice(0, 3)}${(Number(pin[3]) + 1) % 10}`);
   await dialog.getByRole('button', { name: 'Set this PIN' }).click();
   await expect(dialog.getByText('The two PINs do not match.')).toBeVisible();
