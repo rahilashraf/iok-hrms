@@ -712,89 +712,87 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
       identified(await b.identify(p.number, pin));
     });
 
-    it.each(['device', 'threeDevices', 'cumulative'] as const)(
-      'the Owner can recover a %s lock by an unlock or by a PIN reset',
-      async (lock) => {
-        for (const recovery of ['unlock', 'customReset', 'generatedReset'] as const) {
-          clock.advance(31_000); // a new TOTP step for each round of sign-ins (codes are single-use)
-          await freshSessions();
-          const kiosks = [await enrolledKiosk(), await enrolledKiosk(), await enrolledKiosk()];
-          const [a, b] = kiosks as [TestKiosk, TestKiosk, TestKiosk];
-          const p = await person();
-          const pin = pinFor(p.number, 4);
-          ok(await issueCustom(owner, p.id, pin), 200, (v) => v);
-          let guess = 5000;
-          const wrong = () => String(guess++).slice(-4);
-          if (lock === 'device') {
-            for (let i = 0; i < LOCKOUT.deviceFailures; i++)
-              refused(await a.identify(p.number, wrong()));
-            expect((await deviceLock(p.id, a.deviceId)).lockedUntil, lock).not.toBeNull();
-          } else if (lock === 'threeDevices') {
-            for (const [dev, n] of [
-              [kiosks[0]!, 4],
-              [kiosks[1]!, 4],
-              [kiosks[2]!, 2],
-            ] as const)
-              for (let i = 0; i < n; i++) refused(await dev.identify(p.number, wrong()));
-            expect((await identity(p.id)).lockedUntil, lock).not.toBeNull();
-          } else {
-            // 24 wrong PINs in bursts below the device limit, the real Person identifying in between
-            // (so neither the device nor the 3-device rule locks), then the 25th.
-            for (let i = 0; i < 6; i++) {
-              for (let j = 0; j < 4; j++)
-                refused(await (i % 2 ? b : a).identify(p.number, wrong()));
-              identified(await (i % 2 ? a : b).identify(p.number, pin));
-            }
-            expect((await identity(p.id)).lockedUntil, lock).toBeNull();
-            refused(await a.identify(p.number, wrong()));
-            const locked = await identity(p.id);
-            expect(locked.lockedUntil!.getTime() - clock.now().getTime(), lock).toBeGreaterThan(
-              LOCKOUT.cumulativeLockMs - 50,
-            );
-          }
-          // Locked everywhere the lock applies, even with the right PIN.
-          refused(await a.identify(p.number, pin));
-          clock.advance(31_000); // a new TOTP step; still well inside every lock
-          await freshSessions();
-          let current = pin;
-          if (recovery === 'unlock') {
-            ok(
-              await call(owner)('post', `/attendance/identities/${p.id}/unlock`, {
-                reason: 'Verified identity',
-              }),
-              200,
-              (v) => v,
-            );
-          } else if (recovery === 'customReset') {
-            current = pinFor(p.number, 5);
-            ok(await issueCustom(owner, p.id, current), 200, (v) => v);
-          } else {
-            current = await issueGenerated(owner, p.id);
-          }
-          const label = `${lock} → ${recovery}`;
-          const after = await identity(p.id);
-          expect(after.lockedUntil, label).toBeNull();
-          expect(after.lockLevel, label).toBe(0);
-          for (const k of kiosks) {
-            const row = await prisma.kioskPersonDeviceLock.findUnique({
-              where: { personId_deviceId: { personId: p.id, deviceId: k.deviceId } },
-            });
-            expect(row?.lockedUntil ?? null, label).toBeNull();
-          }
-          // The Person identifies on the kiosk that was locked; the counts start again, so a new
-          // burst gets the first-level 15-minute device lock, not an escalated one.
-          identified(await a.identify(p.number, current));
-          for (let i = 0; i < LOCKOUT.deviceFailures; i++)
-            refused(await a.identify(p.number, wrong()));
-          const relock = await deviceLock(p.id, a.deviceId);
-          expect(relock.lockedUntil!.getTime() - clock.now().getTime(), label).toBeLessThanOrEqual(
-            LOCKOUT.deviceLockMs,
-          );
-          expect((await identity(p.id)).lockedUntil, label).toBeNull();
-          if (recovery !== 'unlock') refused(await b.identify(p.number, pin)); // the old PIN is gone
-        }
-      },
+    const recoveryMatrix = (['device', 'threeDevices', 'cumulative'] as const).flatMap((lock) =>
+      (['unlock', 'customReset', 'generatedReset'] as const).map(
+        (recovery) => [lock, recovery] as const,
+      ),
     );
+    it.each(recoveryMatrix)('the Owner recovers a %s lock by %s', async (lock, recovery) => {
+      clock.advance(31_000); // a new TOTP step for each round of sign-ins (codes are single-use)
+      await freshSessions();
+      const kiosks = [await enrolledKiosk(), await enrolledKiosk(), await enrolledKiosk()];
+      const [a, b] = kiosks as [TestKiosk, TestKiosk, TestKiosk];
+      const p = await person();
+      const pin = pinFor(p.number, 4);
+      ok(await issueCustom(owner, p.id, pin), 200, (v) => v);
+      let guess = 5000;
+      const wrong = () => String(guess++).slice(-4);
+      if (lock === 'device') {
+        for (let i = 0; i < LOCKOUT.deviceFailures; i++)
+          refused(await a.identify(p.number, wrong()));
+        expect((await deviceLock(p.id, a.deviceId)).lockedUntil, lock).not.toBeNull();
+      } else if (lock === 'threeDevices') {
+        for (const [dev, n] of [
+          [kiosks[0]!, 4],
+          [kiosks[1]!, 4],
+          [kiosks[2]!, 2],
+        ] as const)
+          for (let i = 0; i < n; i++) refused(await dev.identify(p.number, wrong()));
+        expect((await identity(p.id)).lockedUntil, lock).not.toBeNull();
+      } else {
+        // 24 wrong PINs in bursts below the device limit, the real Person identifying in between
+        // (so neither the device nor the 3-device rule locks), then the 25th.
+        for (let i = 0; i < 6; i++) {
+          for (let j = 0; j < 4; j++) refused(await (i % 2 ? b : a).identify(p.number, wrong()));
+          identified(await (i % 2 ? a : b).identify(p.number, pin));
+        }
+        expect((await identity(p.id)).lockedUntil, lock).toBeNull();
+        refused(await a.identify(p.number, wrong()));
+        const locked = await identity(p.id);
+        expect(locked.lockedUntil!.getTime() - clock.now().getTime(), lock).toBeGreaterThan(
+          LOCKOUT.cumulativeLockMs - 50,
+        );
+      }
+      // Locked everywhere the lock applies, even with the right PIN.
+      refused(await a.identify(p.number, pin));
+      clock.advance(31_000); // a new TOTP step; still well inside every lock
+      await freshSessions();
+      let current = pin;
+      if (recovery === 'unlock') {
+        ok(
+          await call(owner)('post', `/attendance/identities/${p.id}/unlock`, {
+            reason: 'Verified identity',
+          }),
+          200,
+          (v) => v,
+        );
+      } else if (recovery === 'customReset') {
+        current = pinFor(p.number, 5);
+        ok(await issueCustom(owner, p.id, current), 200, (v) => v);
+      } else {
+        current = await issueGenerated(owner, p.id);
+      }
+      const label = `${lock} → ${recovery}`;
+      const after = await identity(p.id);
+      expect(after.lockedUntil, label).toBeNull();
+      expect(after.lockLevel, label).toBe(0);
+      for (const k of kiosks) {
+        const row = await prisma.kioskPersonDeviceLock.findUnique({
+          where: { personId_deviceId: { personId: p.id, deviceId: k.deviceId } },
+        });
+        expect(row?.lockedUntil ?? null, label).toBeNull();
+      }
+      // The Person identifies on the kiosk that was locked; the counts start again, so a new
+      // burst gets the first-level 15-minute device lock, not an escalated one.
+      identified(await a.identify(p.number, current));
+      for (let i = 0; i < LOCKOUT.deviceFailures; i++) refused(await a.identify(p.number, wrong()));
+      const relock = await deviceLock(p.id, a.deviceId);
+      expect(relock.lockedUntil!.getTime() - clock.now().getTime(), label).toBeLessThanOrEqual(
+        LOCKOUT.deviceLockMs,
+      );
+      expect((await identity(p.id)).lockedUntil, label).toBeNull();
+      if (recovery !== 'unlock') refused(await b.identify(p.number, pin)); // the old PIN is gone
+    });
 
     it('slow guessing is announced at the 10th; the count covers 30 days and restarts at a PIN reset (review A1)', async () => {
       await freshSessions();
