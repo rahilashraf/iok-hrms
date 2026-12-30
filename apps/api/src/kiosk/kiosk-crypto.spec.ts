@@ -164,4 +164,26 @@ describe('kiosk cryptography (Batch 4.2)', () => {
     expect(await hasher.verify(previous, pepper, person, '482913')).toBe(true);
     expect(await hasher.verify(previous, pepper, person, '4829')).toBe(false);
   });
+  it('a fixed hash made by the deployed release (synthetic pepper and PIN) still verifies (review F6)', async () => {
+    // Produced once by the unmodified main branch's PinHasher with the published synthetic test
+    // pepper (not a secret; refused in production) for a synthetic Person and PIN.
+    const fixture =
+      '$argon2id$v=19$m=19456,t=2,p=1$tBHdJyU0xc3KCH7cDEy9DA$UvUgaELswNzjQspDTc+skpOaO7/RwrzreX3gs6+Pchk';
+    const key = createHash('sha256')
+      .update('iok-hrms synthetic kiosk pepper - not a secret')
+      .digest();
+    const hasher = new PinHasher();
+    const person = '01a20076-5e21-7729-ae62-b5c8a237a62b';
+    expect(await hasher.verify(fixture, { version: 1, key }, person, '482913')).toBe(true);
+    for (const other of ['4829', '48291', '482914', '0482913'])
+      expect(await hasher.verify(fixture, { version: 1, key }, person, other)).toBe(false);
+    expect(
+      await hasher.verify(
+        fixture,
+        { version: 1, key },
+        '01a20076-5e21-7729-ae62-b5c8a237a62c',
+        '482913',
+      ),
+    ).toBe(false);
+  });
 });

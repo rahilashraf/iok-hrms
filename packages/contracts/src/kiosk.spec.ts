@@ -171,7 +171,16 @@ describe('kiosk contracts (Batch 4.2)', () => {
   });
 
   it('refuses a reason that carries the custom PIN (the reason is audited)', () => {
-    for (const reason of ['New PIN 0482', 'pin 04 82 for door', 'code 04-82', 'x0482y']) {
+    for (const reason of [
+      'New PIN 0482',
+      'pin 04 82 for door',
+      'code 04-82',
+      'x0482y',
+      'code 0/4_8,2',
+      'code (04)82',
+      'code \uFF10\uFF14\uFF18\uFF12', // full-width digits
+      'code \u24EA482', // circled digit zero
+    ]) {
       const r = issuePinRequestSchema.safeParse({
         reason,
         customPin: '0482',

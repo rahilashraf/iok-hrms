@@ -496,8 +496,14 @@ export const issuePinRequestSchema = z
         message: 'The two PINs do not match.',
       });
     }
-    // The reason is kept in the audit log: it must never carry the PIN (also as "04 82").
-    if (body.reason.replace(/[\s.-]/g, '').includes(pin)) {
+    // The reason is kept in the audit log: it must never carry the PIN, however it is written
+    // ("04 82", "0-4/8_2", full-width or other compatibility digits): compare digits only.
+    if (
+      body.reason
+        .normalize('NFKC')
+        .replace(/[^0-9]/g, '')
+        .includes(pin)
+    ) {
       ctx.addIssue({
         code: 'custom',
         path: ['reason'],

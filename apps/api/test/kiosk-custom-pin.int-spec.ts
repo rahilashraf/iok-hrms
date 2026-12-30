@@ -488,7 +488,12 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
         JSON.stringify(
           await prisma.kioskAuthAttempt.findMany({ select: { numberHmac: false, outcome: true } }),
         ),
-      ].join('\n');
+      ]
+        .join('\n')
+        // Random identifiers and measured durations can contain any digit group by chance
+        // ("…-0483-…", "durationMs":12.0483); neither can carry a PIN.
+        .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>')
+        .replace(/[0-9]+\.[0-9]+/g, '<decimal>');
       expect(logs.raw.length).toBeGreaterThan(0);
       for (const pin of used) {
         // Bounded by non-digits, so a PIN inside a longer number (an ID, a timestamp) is not a hit.
@@ -499,7 +504,7 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
 
   // =============================================================================================
   describe('brute force with short PINs (KIOSK-SECURITY §4.4a)', () => {
-    it('repeated locks of a Person on one device escalate 15 min → 30 min → 1 h; a success resets it', async () => {
+    it('repeated locks of a Person on one device escalate 15 min → 30 min → 1 h; a success does not reset it', async () => {
       await freshSessions();
       const kiosk = await enrolledKiosk();
       const p = await person();
@@ -519,15 +524,15 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
       await lockFor(15);
       await lockFor(30);
       await lockFor(60);
-      // The right PIN after the lock: the count restarts.
+      // The right PIN after the lock (review F2): the escalation continues.
       identified(await kiosk.identify(p.number, pin));
-      await lockFor(15);
+      await lockFor(120);
       const events = await prisma.kioskSecurityEvent.findMany({
         where: { type: 'PERSON_DEVICE_LOCKED', personId: p.id },
         orderBy: { occurredAt: 'asc' },
       });
       expect(events.map((e) => (e.details as { minutes: number }).minutes)).toEqual([
-        15, 30, 60, 15,
+        15, 30, 60, 120,
       ]);
       // A repeated-lock notice is raised (unchanged, P4-D5).
       expect(
@@ -592,6 +597,135 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
       }
       expect((await identity(p.id)).lockedUntil).not.toBeNull();
       refused(await (await enrolledKiosk()).identify(p.number, pin));
+    });
+
+    it('a Person-wide lock does not restart a device escalation (review F1)', async () => {
+      await freshSessions();
+      const [a, b, c] = [await enrolledKiosk(), await enrolledKiosk(), await enrolledKiosk()];
+      const p = await person();
+      const pin = pinFor(p.number, 4);
+      ok(await issueCustom(owner, p.id, pin), 200, (v) => v);
+      const burst = async () => {
+        for (let i = 0; i < LOCKOUT.deviceFailures; i++)
+          refused(await a.identify(p.number, '9753'));
+        const lock = await deviceLock(p.id, a.deviceId);
+        return lock.lockedUntil!.getTime() - clock.now().getTime();
+      };
+      expect(await burst()).toBeLessThanOrEqual(15 * 60_000);
+      clock.advance(15 * 60_000 + 1);
+      expect(await burst()).toBeGreaterThan(30 * 60_000 - 50);
+      // Two more devices: 12 wrong PINs on 3 devices impose a Person-wide lock.
+      refused(await b.identify(p.number, '9753'));
+      refused(await c.identify(p.number, '9753'));
+      const personLock = await identity(p.id);
+      expect(personLock.lockedUntil).not.toBeNull();
+      clock.advance(30 * 60_000 + 1);
+      expect((await identity(p.id)).lockedUntil!.getTime()).toBeLessThan(clock.now().getTime());
+      // Device A continues at 1 hour, not 15 minutes.
+      const third = await burst();
+      expect(third).toBeGreaterThan(60 * 60_000 - 50);
+      expect(third).toBeLessThanOrEqual(60 * 60_000);
+    });
+
+    it('a success on another kiosk lifts the device lock: no tablet can be held locked (review F3)', async () => {
+      await freshSessions();
+      const [a, b] = [await enrolledKiosk(), await enrolledKiosk()];
+      const p = await person();
+      const pin = pinFor(p.number, 6);
+      ok(await issueCustom(owner, p.id, pin), 200, (v) => v);
+      for (let i = 0; i < LOCKOUT.deviceFailures; i++)
+        refused(await a.identify(p.number, '975310'));
+      refused(await a.identify(p.number, pin));
+      identified(await b.identify(p.number, pin));
+      const lock = await deviceLock(p.id, a.deviceId);
+      expect(lock.lockedUntil).toBeNull();
+      expect(lock.consecutiveFailures).toBe(0);
+      identified(await a.identify(p.number, pin));
+    });
+
+    it('two kiosks and the victim’s own successes cannot exceed 25 wrong PINs a week (review F2)', async () => {
+      await freshSessions();
+      const [a, b] = [await enrolledKiosk(), await enrolledKiosk()];
+      const p = await person();
+      const pin = pinFor(p.number, 4);
+      ok(await issueCustom(owner, p.id, pin), 200, (v) => v);
+      // An attacker alternates kiosks; the real Person identifies on the other kiosk in between,
+      // which lifts the device lock each time.
+      const schedule: [TestKiosk, TestKiosk][] = [
+        [a, b],
+        [b, a],
+        [a, b],
+        [b, a],
+      ];
+      let guesses = 0;
+      for (const [attack, victim] of schedule) {
+        for (let i = 0; i < LOCKOUT.deviceFailures; i++) {
+          refused(await attack.identify(p.number, String(1000 + guesses).slice(-4)));
+          guesses++;
+        }
+        identified(await victim.identify(p.number, pin));
+      }
+      expect(guesses).toBe(20);
+      expect((await identity(p.id)).lockedUntil).toBeNull();
+      for (let i = 0; i < LOCKOUT.weeklyFailures - guesses - 1; i++)
+        refused(await a.identify(p.number, String(2000 + i)));
+      // 24 wrong PINs: not yet locked; the 25th locks the Person on every kiosk.
+      expect((await identity(p.id)).lockedUntil).toBeNull();
+      refused(await a.identify(p.number, '2999'));
+      const locked = await identity(p.id);
+      expect(locked.lockedUntil!.getTime() - clock.now().getTime()).toBeGreaterThan(
+        LOCKOUT.weeklyLockMs - 50,
+      );
+      refused(await b.identify(p.number, pin));
+      refused(await (await enrolledKiosk()).identify(p.number, pin));
+      const event = await prisma.kioskSecurityEvent.findFirstOrThrow({
+        where: { type: 'PERSON_LOCKED', personId: p.id },
+      });
+      expect(event.details).toMatchObject({ weeklyLimit: true, failures: 25 });
+      expect(event.notified).toBe(true);
+      // Waiting a week does not help: the lock lasts until an administrator acts.
+      clock.advance(LOCKOUT.weeklyWindowMs + 1);
+      await freshSessions();
+      refused(await b.identify(p.number, pin));
+      clock.advance(1);
+      ok(
+        await call(owner)('post', `/attendance/identities/${p.id}/unlock`, {
+          reason: 'Verified identity',
+        }),
+        200,
+        (v) => v,
+      );
+      identified(await b.identify(p.number, pin));
+    });
+
+    it('the weekly count only covers 7 days and restarts at a PIN reset', async () => {
+      await freshSessions();
+      const [a, b] = [await enrolledKiosk(), await enrolledKiosk()];
+      const p = await person();
+      const pin = pinFor(p.number, 5);
+      ok(await issueCustom(owner, p.id, pin), 200, (v) => v);
+      // Six bursts of 4 (below the device lock), each followed by the real Person identifying.
+      const bursts = async (current: string, base: number) => {
+        for (let i = 0; i < 6; i++) {
+          const dev = i % 2 ? b : a;
+          for (let j = 0; j < 4; j++)
+            refused(await dev.identify(p.number, String(base + i * 10 + j)));
+          identified(await (i % 2 ? a : b).identify(p.number, current));
+        }
+      };
+      await bursts(pin, 30000);
+      // 24 within the week; 8 days later they no longer count.
+      clock.advance(8 * 86_400_000);
+      await freshSessions();
+      refused(await a.identify(p.number, '36000'));
+      expect((await identity(p.id)).lockedUntil).toBeNull();
+      // A PIN reset also restarts the count: 24 more after it do not lock.
+      clock.advance(1);
+      const newPin = pinFor(p.number, 6);
+      ok(await issueCustom(owner, p.id, newPin), 200, (v) => v);
+      await bursts(newPin, 400000);
+      expect((await identity(p.id)).lockedUntil).toBeNull();
+      identified(await b.identify(p.number, newPin));
     });
 
     it('the escalation is bounded: 15 min doubling, at most 24 hours', () => {

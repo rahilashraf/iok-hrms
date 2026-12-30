@@ -348,7 +348,11 @@ const digitsOnly = (value: string) => value.replace(/\D/g, '').slice(0, KIOSK_PI
  * Sent with an idempotency key: after an unknown outcome the same request is sent again
  * unchanged; a completed one is refused as a replay (`409 REPLAY_NOT_ALLOWED`), because the PIN
  * is never stored in readable form. Issuing another PIN after that is a new, explicit request.
- * The typed PIN lives only in this dialog's memory and is cleared when it closes.
+ * The typed PIN is held in memory only, never in storage, the URL or logs. The dialog clears its
+ * fields when it closes. The one exception (review F5): while an earlier request's outcome is
+ * unknown, the sent request (custom PIN included) stays in this page's memory so the identical
+ * request can be retried with the same key; it is dropped on success, on any definite answer
+ * (refusal, replay, validation) and when the page is left.
  */
 function IssuePinDialog({
   personId,
