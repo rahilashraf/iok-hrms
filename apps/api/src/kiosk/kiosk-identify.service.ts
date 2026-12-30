@@ -30,9 +30,10 @@ type Tx = Prisma.TransactionClient;
  *   unlock restarts the escalation (`failure_epoch_at`); a successful identification does not;
  * - a successful identification lifts that Person's device locks on every device, so locking a
  *   Person on one tablet does not keep them off another;
- * - a device-independent weekly limit: 25 wrong PINs within 7 days (since the last PIN reset or
- *   unlock) lock the Person on every device until an administrator unlocks or resets the PIN
- *   (bounded at 30 days). Successful identifications do not restart this count.
+ * - a device-independent cumulative limit: 25 wrong PINs within 30 days (since the last PIN reset
+ *   or unlock) lock the Person on every device until an administrator unlocks or resets the PIN
+ *   (bounded at 30 days); the 10th raises an administrator notice, so slow guessing kept below
+ *   the limit is never silent. Successful identifications do not restart this count.
  * A single tablet still locks the Person on that tablet only below these limits (review F15).
  */
 export const LOCKOUT = Object.freeze({
@@ -50,9 +51,10 @@ export const LOCKOUT = Object.freeze({
   deviceThrottleSpacingMs: 10_000,
   organizationFailuresPerHour: 100,
   repeatedDeviceLocks: 2,
-  weeklyFailures: 25,
-  weeklyWindowMs: 7 * 86_400_000,
-  weeklyLockMs: 30 * 86_400_000,
+  cumulativeFailures: 25,
+  cumulativeNoticeFailures: 10,
+  cumulativeWindowMs: 30 * 86_400_000,
+  cumulativeLockMs: 30 * 86_400_000,
 });
 
 const IDENTIFY_LOCK_CLASS = 7_402;
@@ -167,7 +169,7 @@ export class KioskIdentifyService {
     if (!pepper) {
       throw new AppException('SERVICE_UNAVAILABLE', { detail: 'Kiosk PINs are not configured.' });
     }
-    const now = this.clock.now();
+    let now = this.clock.now();
     const hmac = numberHmac(pepper, body.attendanceNumber);
     const result = await this.prisma.$transaction(
       async (tx) => {
@@ -191,6 +193,10 @@ export class KioskIdentifyService {
           WHERE i.attendance_number = ${body.attendanceNumber}
           FOR UPDATE OF i`;
         const identity = rows[0];
+        // Review A3: time is read again once the identity row is held, so an attempt that waited
+        // for a concurrent unlock or PIN reset is dated after it and is counted from it.
+        const later = this.clock.now();
+        if (later > now) now = later;
         if (!identity) {
           await kioskEligibility(tx, NIL_PERSON, now);
           await loadAttendanceState(tx, NIL_PERSON, now, today, { lock: false });
@@ -243,7 +249,7 @@ export class KioskIdentifyService {
 
         // The PIN is right: the Person's consecutive counts and device locks end on every device
         // (§4.4a: an attacker cannot keep them off one tablet). The escalation history and the
-        // weekly count stay: only a PIN reset or an administrative unlock restarts them.
+        // cumulative count stay: only a PIN reset or an administrative unlock restarts them.
         await tx.$executeRaw`
           UPDATE kiosk_person_device_locks SET consecutive_failures = 0, locked_until = NULL,
             updated_at = ${now}::timestamptz
@@ -543,18 +549,41 @@ export class KioskIdentifyService {
         details: { minutes: ms / 60_000, devices, failures: n },
       });
     }
-    // §4.4a weekly limit, independent of devices, networks and successes: bounds online guessing
-    // of a short PIN however the attempts are spread.
-    const weekSince = new Date(
-      Math.max(now.getTime() - LOCKOUT.weeklyWindowMs, identity.failure_epoch_at.getTime()),
+    // §4.4a cumulative limit, independent of devices, networks and successes: bounds online
+    // guessing of a short PIN however the attempts are spread, and announces slow guessing early.
+    const windowSince = new Date(
+      Math.max(now.getTime() - LOCKOUT.cumulativeWindowMs, identity.failure_epoch_at.getTime()),
     );
-    const weekly = await tx.$queryRaw<{ n: bigint }[]>`
+    const cumulative = await tx.$queryRaw<{ n: bigint }[]>`
       SELECT count(*) AS n FROM kiosk_auth_attempts
       WHERE person_id = ${personId}::uuid AND outcome = 'WRONG_PIN'
-        AND occurred_at >= ${weekSince}::timestamptz`;
-    const weeklyN = Number(weekly[0]?.n ?? 0);
-    if (weeklyN >= LOCKOUT.weeklyFailures) {
-      const until = new Date(now.getTime() + LOCKOUT.weeklyLockMs);
+        AND occurred_at >= ${windowSince}::timestamptz`;
+    const cumulativeN = Number(cumulative[0]?.n ?? 0);
+    // One repeated-attempts notice per Person per day: a second device lock at the same failure
+    // has already raised one.
+    const alreadyNoticed =
+      cumulativeN === LOCKOUT.cumulativeNoticeFailures &&
+      Number(
+        (
+          await tx.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM kiosk_security_events
+            WHERE type = 'PERSON_REPEATED_DEVICE_LOCKS' AND person_id = ${personId}::uuid
+              AND occurred_at > ${new Date(now.getTime() - 86_400_000)}::timestamptz`
+        )[0]?.n ?? 0,
+      ) > 0;
+    if (cumulativeN === LOCKOUT.cumulativeNoticeFailures && !alreadyNoticed) {
+      await recordSecurityEvent(tx, {
+        type: 'PERSON_REPEATED_DEVICE_LOCKS',
+        at: now,
+        personId,
+        details: {
+          wrongPins: cumulativeN,
+          windowDays: LOCKOUT.cumulativeWindowMs / 86_400_000,
+        },
+      });
+    }
+    if (cumulativeN >= LOCKOUT.cumulativeFailures) {
+      const until = new Date(now.getTime() + LOCKOUT.cumulativeLockMs);
       if (!lockedUntil || lockedUntil < until) {
         await tx.$executeRaw`
           UPDATE attendance_identities SET locked_until = ${until}::timestamptz,
@@ -565,9 +594,9 @@ export class KioskIdentifyService {
           at: now,
           personId,
           details: {
-            weeklyLimit: true,
-            failures: weeklyN,
-            windowDays: LOCKOUT.weeklyWindowMs / 86_400_000,
+            cumulativeLimit: true,
+            failures: cumulativeN,
+            windowDays: LOCKOUT.cumulativeWindowMs / 86_400_000,
             untilAdministratorUnlock: true,
           },
         });

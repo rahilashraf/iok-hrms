@@ -25,7 +25,8 @@ const KIOSK_EVENT_TEXT: Record<string, string> = {
   DEVICE_REFUSAL_SPIKE:
     'Many requests naming a kiosk were refused (not signed by its key). The kiosk itself may be unaffected.',
   PERSON_DEVICE_LOCKED: 'A Person was locked on one kiosk after failed PIN attempts.',
-  PERSON_REPEATED_DEVICE_LOCKS: 'A Person was locked on kiosks more than once today.',
+  PERSON_REPEATED_DEVICE_LOCKS:
+    'A Person had repeated failed kiosk PIN attempts (locked on kiosks more than once today, or many wrong PINs this month).',
   PERSON_LOCKED: 'A Person’s kiosk PIN is locked on every kiosk.',
   ORGANIZATION_FAILURE_THRESHOLD: 'More than 100 failed kiosk PIN attempts in the last hour.',
   NETWORK_UNEXPECTED: 'A kiosk was used from outside its location’s allowed networks.',

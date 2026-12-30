@@ -472,6 +472,26 @@ export type AttendanceIdentityActionRequest = z.infer<typeof attendanceIdentityA
  * refuses a mismatch, a trivial PIN and any caller who is not an Owner (organization-wide).
  * The PIN is never stored, logged, audited or returned in readable form.
  */
+/**
+ * Every decimal digit of `text` (Unicode category Nd, any script) as ASCII, in order. Unicode
+ * keeps each script's digits 0-9 contiguous and aligned, so a digit's value is its offset from the
+ * start of its run of digits, modulo 10 (review A5).
+ */
+export function decimalDigits(text: string): string {
+  let out = '';
+  for (const ch of text.normalize('NFKC')) {
+    if (!/\p{Nd}/u.test(ch)) continue;
+    let cp = ch.codePointAt(0) as number;
+    let offset = 0;
+    while (/\p{Nd}/u.test(String.fromCodePoint(cp - 1))) {
+      cp -= 1;
+      offset += 1;
+    }
+    out += String(offset % 10);
+  }
+  return out;
+}
+
 export const issuePinRequestSchema = z
   .strictObject({
     reason,
@@ -497,13 +517,8 @@ export const issuePinRequestSchema = z
       });
     }
     // The reason is kept in the audit log: it must never carry the PIN, however it is written
-    // ("04 82", "0-4/8_2", full-width or other compatibility digits): compare digits only.
-    if (
-      body.reason
-        .normalize('NFKC')
-        .replace(/[^0-9]/g, '')
-        .includes(pin)
-    ) {
+    // ("04 82", "0-4/8_2", full-width, Arabic-Indic or other decimal digits): compare digits only.
+    if (decimalDigits(body.reason).includes(pin)) {
       ctx.addIssue({
         code: 'custom',
         path: ['reason'],

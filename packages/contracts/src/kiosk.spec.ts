@@ -180,6 +180,8 @@ describe('kiosk contracts (Batch 4.2)', () => {
       'code (04)82',
       'code \uFF10\uFF14\uFF18\uFF12', // full-width digits
       'code \u24EA482', // circled digit zero
+      'code \u0660\u0664\u0668\u0662', // Arabic-Indic digits
+      'code \u0966\u096A\u096E\u0968', // Devanagari digits
     ]) {
       const r = issuePinRequestSchema.safeParse({
         reason,

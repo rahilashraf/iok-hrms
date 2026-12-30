@@ -1201,7 +1201,7 @@ DECIDED by the Owner (recorded in DECISIONS.md, "Railway spending controls amend
   - **(b)** employees set their own PIN through a web account;
   - **(c)** both.
 - **Recommended:** (c): (a) for everyone, (b) for Persons with linked accounts after re-authentication and MFA.
-- **Length:** 6 digits, with trivial patterns refused. _(Amended by Owner decision 2026-12-30: an Owner may set a custom 4- to 6-digit PIN; random and self-set PINs stay 6 digits; device locks escalate, a success lifts device locks everywhere, and 25 wrong PINs in 7 days lock the Person until an administrator acts. See KIOSK-SECURITY §4.2a and §4.4a.)_
+- **Length:** 6 digits, with trivial patterns refused. _(Amended by Owner decision 2026-12-30: an Owner may set a custom 4- to 6-digit PIN; random and self-set PINs stay 6 digits; device locks escalate, a success lifts device locks everywhere, and 25 wrong PINs in 30 days (notice at the 10th) lock the Person until an administrator acts. See KIOSK-SECURITY §4.2a and §4.4a.)_
 - **Security:** never emailed or logged; replay-safe issuance.
 
 ### P4-D5 — What are the lockout and throttle values? (Blocks: 4.2)

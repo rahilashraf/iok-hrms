@@ -368,8 +368,13 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
         );
         const body = problem(res, 400, 'VALIDATION_FAILED');
         expect(body.errors?.map((e) => e.path)).toContain(path);
+        // Random identifiers in the response (the instance path) may contain any digit group.
+        const text = res.text.replace(
+          /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+          '<uuid>',
+        );
         for (const v of Object.values(extra)) {
-          if (typeof v === 'string' && /^[0-9]{4,}$/.test(v)) expect(res.text).not.toContain(v);
+          if (typeof v === 'string' && /^[0-9]{4,}$/.test(v)) expect(text).not.toContain(v);
         }
       }
       const after = await identity(p.id);
@@ -490,10 +495,11 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
         ),
       ]
         .join('\n')
-        // Random identifiers and measured durations can contain any digit group by chance
-        // ("…-0483-…", "durationMs":12.0483); neither can carry a PIN.
+        // Random identifiers and measured request durations can contain any digit group by
+        // chance ("…-0483-…", "durationMs":12.0483); neither can carry a PIN. Nothing else is
+        // masked (review A6).
         .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, '<uuid>')
-        .replace(/[0-9]+\.[0-9]+/g, '<decimal>');
+        .replace(/"durationMs":[0-9]+\.[0-9]+/g, '"durationMs":<n>');
       expect(logs.raw.length).toBeGreaterThan(0);
       for (const pin of used) {
         // Bounded by non-digits, so a PIN inside a longer number (an ID, a timestamp) is not a hit.
@@ -643,7 +649,7 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
       identified(await a.identify(p.number, pin));
     });
 
-    it('two kiosks and the victim’s own successes cannot exceed 25 wrong PINs a week (review F2)', async () => {
+    it('two kiosks and the victim’s own successes cannot exceed 25 wrong PINs in 30 days; the 10th is announced (review F2, A1)', async () => {
       await freshSessions();
       const [a, b] = [await enrolledKiosk(), await enrolledKiosk()];
       const p = await person();
@@ -667,24 +673,32 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
       }
       expect(guesses).toBe(20);
       expect((await identity(p.id)).lockedUntil).toBeNull();
-      for (let i = 0; i < LOCKOUT.weeklyFailures - guesses - 1; i++)
+      // Administrators were told (here by the repeated device locks; see the next test for
+      // guessing that never locks a device).
+      const notices = await prisma.kioskSecurityEvent.findMany({
+        where: { type: 'PERSON_REPEATED_DEVICE_LOCKS', personId: p.id },
+      });
+      expect(notices.length).toBeGreaterThan(0);
+      // At most one notice a day per Person (the rest are recorded, not re-sent).
+      expect(notices.some((e) => e.notified)).toBe(true);
+      for (let i = 0; i < LOCKOUT.cumulativeFailures - guesses - 1; i++)
         refused(await a.identify(p.number, String(2000 + i)));
       // 24 wrong PINs: not yet locked; the 25th locks the Person on every kiosk.
       expect((await identity(p.id)).lockedUntil).toBeNull();
       refused(await a.identify(p.number, '2999'));
       const locked = await identity(p.id);
       expect(locked.lockedUntil!.getTime() - clock.now().getTime()).toBeGreaterThan(
-        LOCKOUT.weeklyLockMs - 50,
+        LOCKOUT.cumulativeLockMs - 50,
       );
       refused(await b.identify(p.number, pin));
       refused(await (await enrolledKiosk()).identify(p.number, pin));
       const event = await prisma.kioskSecurityEvent.findFirstOrThrow({
         where: { type: 'PERSON_LOCKED', personId: p.id },
       });
-      expect(event.details).toMatchObject({ weeklyLimit: true, failures: 25 });
+      expect(event.details).toMatchObject({ cumulativeLimit: true, failures: 25 });
       expect(event.notified).toBe(true);
-      // Waiting a week does not help: the lock lasts until an administrator acts.
-      clock.advance(LOCKOUT.weeklyWindowMs + 1);
+      // Waiting a week does not help: the lock lasts until an administrator acts (at most 30 days).
+      clock.advance(7 * 86_400_000);
       await freshSessions();
       refused(await b.identify(p.number, pin));
       clock.advance(1);
@@ -698,7 +712,7 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
       identified(await b.identify(p.number, pin));
     });
 
-    it('the weekly count only covers 7 days and restarts at a PIN reset', async () => {
+    it('slow guessing is announced at the 10th; the count covers 30 days and restarts at a PIN reset (review A1)', async () => {
       await freshSessions();
       const [a, b] = [await enrolledKiosk(), await enrolledKiosk()];
       const p = await person();
@@ -714,8 +728,21 @@ describe('custom kiosk PINs (PostgreSQL)', () => {
         }
       };
       await bursts(pin, 30000);
-      // 24 within the week; 8 days later they no longer count.
-      clock.advance(8 * 86_400_000);
+      // Review A1: guessing that never locks a device is not silent: the 10th wrong PIN notifies,
+      // once.
+      const notices = await prisma.kioskSecurityEvent.findMany({
+        where: { type: 'PERSON_REPEATED_DEVICE_LOCKS', personId: p.id },
+      });
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.details).toMatchObject({ wrongPins: 10, windowDays: 30 });
+      expect(notices[0]!.notified).toBe(true);
+      expect(
+        await prisma.kioskSecurityEvent.count({
+          where: { personId: p.id, type: 'PERSON_DEVICE_LOCKED' },
+        }),
+      ).toBe(0);
+      // 24 within the window; 31 days later they no longer count.
+      clock.advance(31 * 86_400_000);
       await freshSessions();
       refused(await a.identify(p.number, '36000'));
       expect((await identity(p.id)).lockedUntil).toBeNull();
