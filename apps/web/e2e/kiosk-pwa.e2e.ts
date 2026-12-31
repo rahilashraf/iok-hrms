@@ -167,7 +167,7 @@ test('identification still works under the worker; nothing is ever cached', asyn
   await typeDigits(world.attendanceNumber);
   await tap('Next');
   await typeDigits(world.pin);
-  await tap('OK');
+  await tap('Confirm');
   await expect(page.getByRole('heading', { name: 'Is this you?' })).toBeVisible();
   await tap('Not me');
   await expect(page.getByText('Enter your employee ID')).toBeVisible();

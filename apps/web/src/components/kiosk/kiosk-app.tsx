@@ -645,7 +645,7 @@ function Body({
                 onSubmit={() => {
                   if (KIOSK_PIN_PATTERN.test(screen.pin)) onIdentify(screen.number, screen.pin);
                 }}
-                submitLabel="OK"
+                submitLabel="Confirm"
               />
               {screen.busy ? (
                 <p role="status" className="text-ink-muted">
