@@ -228,7 +228,9 @@ export function DeviceDetail({ id }: { id: string }) {
               {d.networkMode === 'FLAG' ? 'Flag (record and flag)' : 'Refuse'}
             </Item>
             <Item label="Location networks">
-              {d.networkConfigured ? 'Registered' : 'None registered: every action is flagged'}
+              {d.networkConfigured
+                ? 'Registered: actions from other networks are flagged'
+                : 'None registered: the network is not checked and nothing is flagged'}
             </Item>
           </dl>
           <Link

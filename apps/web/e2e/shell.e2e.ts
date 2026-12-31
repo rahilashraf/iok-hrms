@@ -21,6 +21,25 @@ test.describe('application shell', () => {
     await expect(sidebar).toHaveCSS('width', '256px');
   });
 
+  test('the dashboard says which modules are in use and which are planned (C2)', async ({
+    page,
+  }) => {
+    const user = await createAccount(['EMPLOYEE'], { displayName: 'Dash User' });
+    await fillLogin(page, user);
+    await expectDashboard(page, 'Dash User');
+    const now = page.getByRole('list', { name: 'Available now' });
+    const later = page.getByRole('list', { name: 'Coming in later phases' });
+    for (const live of ['Workforce', 'Scheduling', 'Attendance']) {
+      await expect(now.getByText(live, { exact: true })).toBeVisible();
+      await expect(later.getByText(live, { exact: true })).toHaveCount(0);
+    }
+    for (const planned of ['Volunteers', 'Compensation & Payroll', 'Leave']) {
+      await expect(later.getByText(planned, { exact: true })).toBeVisible();
+    }
+    // The old claim that nothing on the dashboard is live is gone.
+    await expect(page.getByText('Nothing here is live data.')).toHaveCount(0);
+  });
+
   test('mobile: drawer navigation with focus management and no horizontal overflow', async ({
     page,
   }) => {

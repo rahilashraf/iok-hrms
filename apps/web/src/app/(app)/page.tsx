@@ -7,7 +7,11 @@ import { effectiveAccess, mfaStatus, sessionState } from '@/lib/server/session';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 
-const MODULES = [
+/**
+ * Modules in operation now (Phases 1-4 are in production) and modules planned for later
+ * phases. What a person can open depends on their roles: the navigation shows only those.
+ */
+const AVAILABLE_MODULES = [
   { icon: Users, name: 'Workforce', text: 'People, programs and assignments', phase: 'Phase 2' },
   {
     icon: CalendarDays,
@@ -18,9 +22,12 @@ const MODULES = [
   {
     icon: Clock,
     name: 'Attendance',
-    text: 'Kiosks, timed and presence attendance',
-    phase: 'Phase 4',
+    text: 'Kiosks, timed and presence attendance, review and approvals',
+    phase: 'Phase 4 (some features still in development)',
   },
+] as const;
+
+const LATER_MODULES = [
   {
     icon: HandHeart,
     name: 'Volunteers',
@@ -31,9 +38,32 @@ const MODULES = [
   { icon: Palmtree, name: 'Leave', text: 'Leave requests and approvals', phase: 'Phase 8' },
 ] as const;
 
+type Module = (typeof AVAILABLE_MODULES)[number] | (typeof LATER_MODULES)[number];
+
+function ModuleList({ label, modules }: { label: string; modules: readonly Module[] }) {
+  return (
+    <ul aria-label={label} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {modules.map(({ icon: Icon, name, text, phase }) => (
+        <li
+          key={name}
+          className="flex items-start gap-3 rounded-control border border-line bg-surface-muted p-3"
+        >
+          <Icon aria-hidden className="mt-0.5 size-5 shrink-0 text-ink-subtle" />
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-ink">{name}</p>
+            <p className="text-xs text-ink-muted">{text}</p>
+            <p className="mt-1 text-xs text-ink-subtle">{phase}</p>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /**
- * Minimal dashboard (Phase 1). Shows only real data from the API: the account, its roles
- * and its security status. Operational dashboards arrive with their modules.
+ * Dashboard. Shows only real data from the API: the account, its roles and its security
+ * status, plus an accurate list of which modules are in operation and which are planned.
+ * Operational dashboards are planned for Phase 9.
  */
 export default async function DashboardPage() {
   const state = await sessionState();
@@ -95,9 +125,11 @@ export default async function DashboardPage() {
               <div className="flex items-center justify-between gap-3">
                 <dt className="text-ink-muted">Two-step verification</dt>
                 <dd>
-                  {mfa?.enrolled ? (
+                  {mfa === null ? (
+                    <StatusBadge>Status unavailable</StatusBadge>
+                  ) : mfa.enrolled ? (
                     <StatusBadge tone="success">On</StatusBadge>
-                  ) : mfa?.required ? (
+                  ) : mfa.required ? (
                     <StatusBadge tone="warning">Required</StatusBadge>
                   ) : (
                     <StatusBadge>Off (optional)</StatusBadge>
@@ -135,25 +167,21 @@ export default async function DashboardPage() {
 
       <Card>
         <CardHeader
-          title="Coming in later phases"
-          description="These modules are planned and not yet available. Nothing here is live data."
+          title="Available now"
+          description="These modules are in use. What you can open depends on your roles; the menu shows only what you have access to."
         />
         <CardBody>
-          <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {MODULES.map(({ icon: Icon, name, text, phase }) => (
-              <li
-                key={name}
-                className="flex items-start gap-3 rounded-control border border-line bg-surface-muted p-3"
-              >
-                <Icon aria-hidden className="mt-0.5 size-5 shrink-0 text-ink-subtle" />
-                <div className="min-w-0">
-                  <p className="text-sm font-medium text-ink">{name}</p>
-                  <p className="text-xs text-ink-muted">{text}</p>
-                  <p className="mt-1 text-xs text-ink-subtle">{phase}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
+          <ModuleList label="Available now" modules={AVAILABLE_MODULES} />
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Coming in later phases"
+          description="These modules are planned and not yet available."
+        />
+        <CardBody>
+          <ModuleList label="Coming in later phases" modules={LATER_MODULES} />
         </CardBody>
       </Card>
     </div>

@@ -110,8 +110,8 @@ function NetworksEditor({
         title={`Networks for ${locationName}`}
         description={
           query.data.cidrs.length === 0
-            ? 'None registered: every kiosk action at this location is flagged.'
-            : `${query.data.cidrs.length} registered.`
+            ? 'None registered: kiosk networks at this location are not checked, so no action is flagged. Register the location’s networks to flag kiosk actions from anywhere else.'
+            : `${query.data.cidrs.length} registered. Kiosk actions from any other network are recorded and flagged for review.`
         }
       />
       <CardBody className="space-y-3">

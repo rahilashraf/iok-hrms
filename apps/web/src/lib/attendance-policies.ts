@@ -418,20 +418,31 @@ export function describeRules(
   }
   lines.push(
     { term: 'Rounding', value: 'None' },
-    { term: 'Approval', value: rules.approval.required ? 'Required' : 'Not required' },
+    // Recorded, not enforced: nothing in the API or database reads these three settings yet.
+    {
+      term: 'Approval',
+      value: `${rules.approval.required ? 'Required' : 'Not required'}${NOT_ENFORCED}`,
+    },
     {
       term: 'Exceptions that block approval',
-      value:
+      value: `${
         rules.approval.blockingExceptionTypes.map((t) => EXCEPTION_TYPE_LABEL[t]).join('; ') ||
-        'None',
+        'None'
+      }${NOT_ENFORCED}`,
     },
     {
       term: 'Employee correction requests',
-      value: rules.corrections.employeeRequestsEnabled ? 'Allowed' : 'Not allowed',
+      value: `${rules.corrections.employeeRequestsEnabled ? 'Allowed' : 'Not allowed'}${NOT_ENFORCED}`,
     },
   );
   return lines;
 }
+
+/**
+ * Suffix for the policy settings that are stored but not enforced (approval required, exceptions
+ * that block approval, employee correction requests). See the policy editor's notice.
+ */
+export const NOT_ENFORCED = ' (recorded, not enforced)';
 
 export const BLOCKABLE_EXCEPTION_TYPES = ATTENDANCE_EXCEPTION_TYPES;
 

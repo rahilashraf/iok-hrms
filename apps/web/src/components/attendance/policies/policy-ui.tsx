@@ -255,6 +255,7 @@ export function RulesEditor({
   const set = <K extends keyof RulesForm>(key: K, value: RulesForm[K]) =>
     onChange({ ...form, [key]: value });
   const lockedSession = sessionLocked || disabled;
+  const notEnforcedId = useId();
   return (
     <div className="space-y-4">
       <Section title="Recording">
@@ -467,25 +468,40 @@ export function RulesEditor({
         </Section>
       ) : null}
 
-      <Section title="Approval and corrections">
+      <Section title="Approval and corrections (recorded, not enforced)">
+        {/*
+          These three settings are stored with each revision, but no API code or database
+          function reads them: approval, the exceptions that block it (a fixed system list) and
+          employee correction requests do not depend on them. They are read-only so an edit
+          cannot suggest a change in behaviour, and a new revision keeps the stored values.
+          Enforcing them needs a separate Owner decision.
+        */}
+        <Alert tone="info" title="Recorded, not enforced">
+          These settings are saved with the policy, but nothing in IOK HRMS uses them yet. Whether a
+          day can be approved, which exceptions block approval and whether employees can request
+          corrections do not depend on them. They cannot be edited until they are enforced; a new
+          revision keeps the stored values unchanged.
+        </Alert>
         <Check
           label="Approval required"
           checked={form.approvalRequired}
-          disabled={disabled}
-          onChange={(v) => set('approvalRequired', v)}
+          disabled
+          hint="Recorded, not enforced."
+          onChange={() => undefined}
         />
-        <fieldset>
+        <fieldset aria-describedby={`${notEnforcedId}-blocking`}>
           <legend className="text-sm font-medium text-ink">Exceptions that block approval</legend>
+          <p id={`${notEnforcedId}-blocking`} className="text-sm text-ink-muted">
+            Recorded, not enforced. The system decides which exceptions block approval.
+          </p>
           <div className="mt-1 grid gap-x-4 sm:grid-cols-2">
             {BLOCKABLE_EXCEPTION_TYPES.map((t) => (
               <Check
                 key={t}
                 label={EXCEPTION_TYPE_LABEL[t]}
                 checked={form.blocking.includes(t)}
-                disabled={disabled}
-                onChange={(v) =>
-                  set('blocking', v ? [...form.blocking, t] : form.blocking.filter((x) => x !== t))
-                }
+                disabled
+                onChange={() => undefined}
               />
             ))}
           </div>
@@ -496,8 +512,9 @@ export function RulesEditor({
         <Check
           label="Employees may request corrections"
           checked={form.employeeRequests}
-          disabled={disabled}
-          onChange={(v) => set('employeeRequests', v)}
+          disabled
+          hint="Recorded, not enforced."
+          onChange={() => undefined}
         />
       </Section>
     </div>

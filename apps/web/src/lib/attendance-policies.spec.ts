@@ -213,7 +213,46 @@ describe('rules form', () => {
     expect(value('Rounding')).toBe('None');
     expect(value('Unscheduled time')).toMatch(/never discarded/);
     expect(value('Required breaks')).toBe('30 min unpaid after 300 min');
-    expect(value('Exceptions that block approval')).toBe('Clock-out not recorded');
+    expect(value('Exceptions that block approval')).toBe(
+      'Clock-out not recorded (recorded, not enforced)',
+    );
+  });
+
+  it('marks the three stored-but-unenforced settings as not enforced', () => {
+    const lines = describeRules('TIMED', timed);
+    for (const term of [
+      'Approval',
+      'Exceptions that block approval',
+      'Employee correction requests',
+    ]) {
+      expect(lines.find((l) => l.term === term)?.value).toMatch(/\(recorded, not enforced\)$/);
+    }
+    // Every other line describes an enforced value and carries no such note.
+    for (const l of lines.filter(
+      (x) =>
+        !['Approval', 'Exceptions that block approval', 'Employee correction requests'].includes(
+          x.term,
+        ),
+    )) {
+      expect(l.value).not.toMatch(/not enforced/);
+    }
+  });
+
+  it('round-trips the unenforced settings unchanged into a new revision', () => {
+    const stored = {
+      ...timed,
+      approval: {
+        required: true,
+        blockingExceptionTypes: [...timed.approval.blockingExceptionTypes],
+      },
+      corrections: { employeeRequestsEnabled: true },
+    };
+    const rebuilt = buildRules('TIMED', rulesFormFrom(stored)) as {
+      approval: unknown;
+      corrections: unknown;
+    };
+    expect(rebuilt.approval).toEqual(stored.approval);
+    expect(rebuilt.corrections).toEqual(stored.corrections);
   });
 
   it('labels every exception type', () => {
