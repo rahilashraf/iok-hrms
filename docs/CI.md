@@ -1,13 +1,15 @@
 # Continuous integration
 
-The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on pushes to `main`, with four jobs, which run in parallel:
+The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on pushes to `main`. Since 2026-12-31 the integration and browser suites are sharded (see "Sharded integration and browser suites" below). The four checks reviewers look for keep their names:
 
-1. **Lint, typecheck, test, migrate, build:** format check, lint, typecheck, unit tests, Prisma validate, migrations against the guarded test database, drift check, integration tests, the build, and a report-only `pnpm audit --prod --audit-level high`.
+1. **Lint, typecheck, test, migrate, build:** an aggregate job. It passes only if both of these passed:
+   - **Static checks, unit tests, migrations, build:** the shard-plan check, format check, lint, typecheck, unit tests, Prisma validate, migrations against the guarded test database, drift check, the build, and a report-only `pnpm audit --prod --audit-level high`;
+   - **Integration tests (shard 1–4 of 4):** the integration suite, split into four shards, each on its own runner and PostgreSQL service.
 2. **Scheduling performance smoke:** the step "Scheduling performance smoke (dedicated stage)" (`pnpm test:perf:smoke`, `PERF_TIMING_MODE=diagnostic`), on its own PostgreSQL service. It was a step of job 1 until 2026-12-10 (see below).
-3. **Browser tests:** Playwright against the real API.
+3. **Browser tests (Playwright, real API):** an aggregate job that passes only if **Browser tests (shard 1–2 of 2)** all passed.
 4. **Secret scan:** gitleaks over the full history.
 
-All four must pass. The repository has no branch protection, so no required-check list needs updating; reviewers check that all four jobs passed on the PR head.
+All four must pass. A failed, cancelled or skipped shard fails its aggregate. The repository has no branch protection, so no required-check list needs updating; reviewers check that all four named checks passed on the PR head.
 
 ## Cost ($0 policy)
 
@@ -18,7 +20,8 @@ CI runs at $0 because the repository is public and every job uses a standard Git
 - larger runners;
 - paid services or marketplace actions;
 - scheduled runs;
-- artifact uploads.
+- artifact uploads;
+- more shards or other matrix jobs than the Owner-authorized integration (4) and browser (2) shards.
 
 **Keep** `timeout-minutes` on every job.
 
@@ -197,3 +200,48 @@ A fresh database container does not reproduce the miss; a cold host did, once. O
 - If the new job fails a timing backstop on the first measurement while the same tree passes elsewhere, record it as a cold-start effect for Owner review. Do not change a threshold, sample count or warm-up to make it pass (PERF-TIMING-POLICY; OPEN-DECISIONS §0n condition (c)).
 - If the verify job again regularly passes about 40 minutes, the next step is to shard the integration suite (needs its own review), not to raise the limit.
 - If the smoke job approaches 20 minutes, investigate the smoke before raising its limit.
+
+## Sharded integration and browser suites (CI optimization, 2026-12-31)
+
+**Authorization.** The Owner authorized four parallel integration shards and an investigation of a two-way browser split (Phase 1–4 closure, Workstream A, 2026-12-31). The work had to keep every test, security check, migration check and acceptance gate, and it could not add paid infrastructure or billing.
+
+**Before** (runs 52902382164 on `main` and 52891456448, `ubuntu-24.04`):
+
+- **Verify job:** 26.8–30.6 min. The serial integration suite took 26.5 min of that (141 files; per-file times summed to 21.6–24.4 min). Every other step took under 1.1 min.
+- **Browser job:** 12.7–15.3 min, of which 13.5 min was the suite (25 files, 266 tests).
+- **Smoke job:** 4.5–7.3 min. **Gitleaks:** about 0.1 min.
+- **Wall-clock time per run:** set by the verify job, about 27–31 min.
+
+**Design:**
+
+- **Shard plan:** `scripts/ci/test-shards.mjs`, which uses Node built-ins only.
+  - The file list always comes from the file system: every `apps/api/test/**/*.int-spec.ts` and every `apps/web/e2e/**/*.e2e.ts`.
+  - The measured per-file durations in `scripts/ci/test-shard-timings.json` only balance the shards. The assignment is deterministic longest-processing-time first.
+  - A file with no measurement gets the median estimate. A measurement for a deleted file is ignored. `check` reports both; neither can drop or duplicate a file.
+- **Configuration:** the shard counts (integration 4, browser 2) live in the same JSON file. `check-workflow` fails if the workflow's matrices do not list exactly shards 1..N.
+- **Selection:** each shard job writes its list to a file and sets `IOK_TEST_SHARD_LIST`.
+  - `vitest.integration.config.ts` then includes exactly those files.
+  - `playwright.config.ts` matches exactly those absolute paths in the `e2e` project.
+  - An empty or malformed list is an error, never "run nothing".
+  - Without the variable, local runs are unchanged: every file runs.
+- **Three layers of checks that no file is omitted or duplicated:**
+  1. **Before any test runs:** the static job runs `check integration`, `check e2e`, `check-workflow` and the tool's self-test. Every file must be in exactly one shard, and no shard may be empty.
+  2. **After each shard:** the shard writes a JSON report (`IOK_TEST_REPORT_JSON`, kept on the runner; no artifact upload). `verify` fails unless the shard ran exactly its assigned files, none twice, and every one passed or was skipped by the test itself.
+  3. **Aggregate:** the aggregate jobs require every shard to succeed. A matrix with `fail-fast: false` lets every shard finish, so one failure does not hide another.
+- **Isolation and concurrency semantics are unchanged:**
+  - Each shard is a separate runner with its own `postgres:17-alpine` service, the same throwaway credentials, the database guard and `prisma migrate deploy`.
+  - Within a shard, files still run one at a time (`fileParallelism: false`; Playwright `workers: 1`).
+  - Concurrency specs still run their own parallel requests against one database.
+  - Shards share no database, so no test sees another shard's data.
+- **Commands are unchanged:** `pnpm test:integration` (guard, migrations, API build, Vitest) and `pnpm test:e2e`, with the same timeouts, thresholds and assertions. The steps of the old verify job other than integration run in the same order in the static job.
+
+**Cost.**
+
+- **Billing:** none. The repository is public and every job uses `ubuntu-24.04`, so the extra jobs are free (TESTING-COST-POLICY §3). No artifacts are uploaded.
+- **Runner minutes:** each shard repeats checkout, install and service start-up, about 1.5–2.5 min. This adds runner minutes, not billing.
+- **Concurrency:** a run now uses at most 9 jobs at once (static, 4 integration shards, smoke, 2 browser shards, gitleaks), plus 2 short aggregate jobs.
+
+**Watch for:**
+
+- **Rebalancing:** if a shard regularly runs well above the others, refresh `test-shard-timings.json` from a recent run's per-file times. New files are balanced by the median estimate until measured.
+- **Shard count:** changing it needs the JSON and the workflow matrix to change together (`check-workflow` enforces this), plus Owner review.
