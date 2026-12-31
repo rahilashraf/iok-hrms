@@ -18,6 +18,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, LogCapture, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, actorWithPermissions } from './support/access.js';
 import { nextEmployeeId } from './support/employee-ids.js';
+import { syntheticLetters } from './support/markers.js';
 
 /**
  * Phase 2, Batch 2.3: Person core. All data is synthetic. Every refusal comes from the API's
@@ -97,10 +98,7 @@ describe('people (PostgreSQL)', () => {
 
   const tag = () => randomUUID().slice(0, 8);
   /** A unique synthetic surname: letters only, so names never collide across tests. */
-  const surname = () =>
-    `Test${randomUUID()
-      .replace(/[^a-f]/g, '')
-      .slice(0, 8)}`;
+  const surname = () => `Test${syntheticLetters()}`;
 
   async function createPerson(actor: Actor, body: Record<string, unknown>) {
     const res = await call(actor, 'post', '/people', { employeeId: nextEmployeeId(), ...body });
