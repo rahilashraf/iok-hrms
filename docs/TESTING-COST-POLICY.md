@@ -47,7 +47,8 @@ The testing and development-verification budget is **$0**. Paid testing infrastr
 - **Free here.** The repository is **public**, and every job uses `ubuntu-24.04`, a standard GitHub-hosted runner. GitHub's billing documentation, checked 2026-12-22, says standard hosted runners in public repositories are free and do not draw on the included usage. Larger runners are billed even for public repositories.
 - **Current safeguards:**
   - standard runners only;
-  - no scheduled (cron) workflows and no matrix fan-out;
+  - no scheduled (cron) workflows;
+  - no matrix fan-out beyond the Owner-authorized integration (4) and browser (2) shards (2026-12-31; `docs/CI.md`);
   - no artifact uploads;
   - every job has a `timeout-minutes`;
   - `cancel-in-progress` concurrency.

@@ -13,14 +13,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
-    name: Lint, typecheck, test, migrate, build
+  verify-static:
+    # Everything the verify job ran before sharding (2026-12-31), except the integration suite,
+    # which runs in the integration-shard jobs below. Same commands, same order. See docs/CI.md.
+    name: Static checks, unit tests, migrations, build
     runs-on: ubuntu-24.04
-    # Without the performance smoke (its own job since 2026-12-10): measured 2026-12-06..10 at
-    # about 23-38 min, nearly all of it the serial integration suite. 45 leaves headroom without
-    # hiding a hang. If this job regularly passes about 40 min, shard the integration suite
-    # rather than raising the limit; see docs/CI.md.
-    timeout-minutes: 45
+    # Measured 2026-12-31: these steps took about 4 minutes in the unsharded job.
+    timeout-minutes: 20
 
     services:
       postgres:
@@ -60,6 +59,15 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
+      # Every integration and browser test file is in exactly one shard, and the workflow's
+      # shard matrices match scripts/ci/test-shard-timings.json. Node built-ins only.
+      - name: Check test shard plan (no file omitted or duplicated)
+        run: |
+          node scripts/ci/test-shards.mjs --self-test
+          node scripts/ci/test-shards.mjs check integration
+          node scripts/ci/test-shards.mjs check e2e
+          node scripts/ci/test-shards.mjs check-workflow .github/workflows/ci.yml
+
       - name: Format check
         run: pnpm format:check
 
@@ -86,15 +94,97 @@ jobs:
       - name: Check schema drift (migrations vs schema.prisma)
         run: pnpm db:drift
 
-      - name: Integration tests
-        run: pnpm test:integration
-
       - name: Build (API and web)
         run: pnpm build
 
       - name: Dependency audit (report only)
         run: pnpm audit --prod --audit-level high
         continue-on-error: true
+
+  integration-shard:
+    # The integration suite, split into duration-balanced shards (scripts/ci/test-shards.mjs).
+    # Each shard is its own runner with its own PostgreSQL service, so shards share nothing; within
+    # a shard, files still run one at a time (fileParallelism: false), exactly as before.
+    name: Integration tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
+    runs-on: ubuntu-24.04
+    # About 6 minutes of tests per shard on a typical runner plus about 2 minutes of setup; the
+    # slowest runners measured were about 1.5 times slower.
+    timeout-minutes: 25
+    strategy:
+      # Every shard runs to completion, so one failure does not hide another.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          # CI-only throwaway credentials for an ephemeral service container.
+          POSTGRES_USER: iok
+          POSTGRES_PASSWORD: iok_ci_only
+          POSTGRES_DB: iok_hrms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U iok -d iok_hrms_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://iok:iok_ci_only@localhost:5432/iok_hrms_test
+      NODE_ENV: test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Select this shard's test files
+        run: |
+          node scripts/ci/test-shards.mjs list integration "${{ matrix.shard }}" > "$RUNNER_TEMP/shard-files.txt"
+          echo "IOK_TEST_SHARD_LIST=$RUNNER_TEMP/shard-files.txt" >> "$GITHUB_ENV"
+          echo "IOK_TEST_REPORT_JSON=$RUNNER_TEMP/shard-report.json" >> "$GITHUB_ENV"
+          echo "$(wc -l < "$RUNNER_TEMP/shard-files.txt") files:"
+          cat "$RUNNER_TEMP/shard-files.txt"
+
+      # Same command as before sharding: database guard, migrations, API build, then Vitest.
+      - name: Integration tests
+        run: pnpm test:integration
+
+      - name: Verify this shard ran exactly its assigned files
+        run: node scripts/ci/test-shards.mjs verify integration "${{ matrix.shard }}" "$IOK_TEST_REPORT_JSON"
+
+  verify:
+    # Keeps the long-standing check name. Passes only if the static job and every integration
+    # shard passed; a failed, cancelled or skipped shard fails it.
+    name: Lint, typecheck, test, migrate, build
+    needs: [verify-static, integration-shard]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the static job and every integration shard to pass
+        env:
+          STATIC_RESULT: ${{ needs.verify-static.result }}
+          SHARDS_RESULT: ${{ needs.integration-shard.result }}
+        run: |
+          echo "Static checks: $STATIC_RESULT; integration shards: $SHARDS_RESULT"
+          test "$STATIC_RESULT" = success && test "$SHARDS_RESULT" = success
 
   perf-smoke:
     # Batch 3.8C (Owner decision D-6): the scheduling performance smoke is its own stage,
@@ -155,10 +245,18 @@ jobs:
         env:
           PERF_TIMING_MODE: diagnostic
 
-  e2e:
-    name: Browser tests (Playwright, real API)
+  e2e-shard:
+    # The browser suite, split by measured duration into shards (scripts/ci/test-shards.mjs).
+    # Each shard builds the API and web app and runs its files against its own fresh database,
+    # one at a time (workers: 1), exactly as before.
+    name: Browser tests (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # About 6.5 minutes of tests per shard plus about 2.5 minutes of setup and build.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     services:
       postgres:
@@ -202,10 +300,36 @@ jobs:
       - name: Install Chromium for Playwright
         run: pnpm --filter @iok/web exec playwright install --with-deps chromium
 
+      - name: Select this shard's test files
+        run: |
+          node scripts/ci/test-shards.mjs list e2e "${{ matrix.shard }}" > "$RUNNER_TEMP/shard-files.txt"
+          echo "IOK_TEST_SHARD_LIST=$RUNNER_TEMP/shard-files.txt" >> "$GITHUB_ENV"
+          echo "IOK_TEST_REPORT_JSON=$RUNNER_TEMP/shard-report.json" >> "$GITHUB_ENV"
+          echo "$(wc -l < "$RUNNER_TEMP/shard-files.txt") files:"
+          cat "$RUNNER_TEMP/shard-files.txt"
+
       # Builds contracts, the API and the production web app, then runs the browser suite.
       # Playwright starts both servers itself (CI=true disables server reuse).
       - name: Build and run browser tests
         run: pnpm test:e2e
+
+      - name: Verify this shard ran exactly its assigned files
+        run: node scripts/ci/test-shards.mjs verify e2e "${{ matrix.shard }}" "$IOK_TEST_REPORT_JSON"
+
+  e2e:
+    # Keeps the long-standing check name. Passes only if every browser shard passed.
+    name: Browser tests (Playwright, real API)
+    needs: [e2e-shard]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every browser shard to pass
+        env:
+          SHARDS_RESULT: ${{ needs.e2e-shard.result }}
+        run: |
+          echo "Browser shards: $SHARDS_RESULT"
+          test "$SHARDS_RESULT" = success
 
   secret-scan:
     name: Secret scan (gitleaks)
