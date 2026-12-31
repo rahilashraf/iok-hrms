@@ -350,7 +350,19 @@ export const EMPLOYEE_ID_MAX_DIGITS = 10;
 export const EMPLOYEE_ID_PATTERN = /^(?=[0-9]*[1-9])[0-9]{5,10}$/;
 /** The same identifier as {@link EMPLOYEE_ID_PATTERN} (kept for the kiosk wire name). */
 export const ATTENDANCE_NUMBER_PATTERN = EMPLOYEE_ID_PATTERN;
-export const KIOSK_PIN_PATTERN = /^[0-9]{6}$/;
+/**
+ * Kiosk PINs (P4-D4; Owner decision 2026-12-30, custom kiosk PINs): 4, 5 or 6 digits, kept as
+ * text so leading zeros are preserved. A generated PIN is always six digits; a 4- or 5-digit PIN
+ * can only be chosen by an Owner (custom issuance). A self-set PIN stays six digits.
+ */
+export const KIOSK_PIN_MIN_DIGITS = 4;
+export const KIOSK_PIN_MAX_DIGITS = 6;
+/** Generated PINs and self-set PINs. */
+export const KIOSK_PIN_GENERATED_DIGITS = 6;
+/** Any PIN a kiosk accepts: 4 to 6 digits (0-9). */
+export const KIOSK_PIN_PATTERN = /^[0-9]{4,6}$/;
+/** A self-set PIN (My Attendance): exactly six digits, as before. */
+export const KIOSK_SELF_SET_PIN_PATTERN = /^[0-9]{6}$/;
 export const employeeIdSchema = z
   .string()
   .regex(EMPLOYEE_ID_PATTERN, 'An employee ID is 5 to 10 digits (0-9), not all zeros.');
@@ -362,7 +374,8 @@ export const attendanceNumberSchema = employeeIdSchema;
 export function employeeIdKey(id: string): string {
   return id.replace(/^0+/, '');
 }
-const pinSchema = z.string().regex(KIOSK_PIN_PATTERN);
+const pinSchema = z.string().regex(KIOSK_PIN_PATTERN, 'A PIN is 4 to 6 digits (0-9).');
+const sixDigitPinSchema = z.string().regex(KIOSK_SELF_SET_PIN_PATTERN);
 
 export const kioskIdentifyRequestSchema = z.strictObject({
   attendanceNumber: attendanceNumberSchema,
@@ -452,17 +465,94 @@ export type AttendanceIdentity = z.infer<typeof attendanceIdentitySchema>;
 export const attendanceIdentityActionRequestSchema = z.strictObject({ reason });
 export type AttendanceIdentityActionRequest = z.infer<typeof attendanceIdentityActionRequestSchema>;
 
-/** Returned once; never stored, emailed or logged; a replay is `409 REPLAY_NOT_ALLOWED`. */
+/**
+ * Issue or reset a PIN (`POST /attendance/identities/{personId}/pin`). Without `customPin` the
+ * server generates a random six-digit PIN (unchanged behaviour). With `customPin` an **Owner**
+ * sets a 4- to 6-digit PIN of their choice (Owner decision 2026-12-30), typed twice: the server
+ * refuses a mismatch, a trivial PIN and any caller who is not an Owner (organization-wide).
+ * The PIN is never stored, logged, audited or returned in readable form.
+ */
+/**
+ * Every decimal digit of `text` (Unicode category Nd, any script) as ASCII, in order. Unicode
+ * keeps each script's digits 0-9 contiguous and aligned, so a digit's value is its offset from the
+ * start of its run of digits, modulo 10 (review A5).
+ */
+export function decimalDigits(text: string): string {
+  let out = '';
+  for (const ch of text.normalize('NFKC')) {
+    if (!/\p{Nd}/u.test(ch)) continue;
+    let cp = ch.codePointAt(0) as number;
+    let offset = 0;
+    while (/\p{Nd}/u.test(String.fromCodePoint(cp - 1))) {
+      cp -= 1;
+      offset += 1;
+    }
+    out += String(offset % 10);
+  }
+  return out;
+}
+
+export const issuePinRequestSchema = z
+  .strictObject({
+    reason,
+    customPin: z.string().optional(),
+    customPinConfirmation: z.string().optional(),
+  })
+  .superRefine((body, ctx) => {
+    const { customPin: pin, customPinConfirmation: confirmation } = body;
+    if (pin === undefined && confirmation === undefined) return;
+    if (pin === undefined || !KIOSK_PIN_PATTERN.test(pin)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['customPin'],
+        message: 'A PIN is 4 to 6 digits (0-9).',
+      });
+      return;
+    }
+    if (confirmation !== pin) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['customPinConfirmation'],
+        message: 'The two PINs do not match.',
+      });
+    }
+    // The reason is kept in the audit log: it must never carry the PIN, however it is written
+    // ("04 82", "0-4/8_2", full-width, Arabic-Indic or other decimal digits): compare digits only.
+    if (decimalDigits(body.reason).includes(pin)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['reason'],
+        message: 'Do not write the PIN in the reason.',
+      });
+    }
+  });
+export type IssuePinRequest = z.infer<typeof issuePinRequestSchema>;
+
+/**
+ * A generated PIN: returned once; never stored, emailed or logged; a replay is
+ * `409 REPLAY_NOT_ALLOWED`. Always six digits.
+ */
 export const issuePinResponseSchema = z.strictObject({
-  pin: pinSchema,
+  pin: sixDigitPinSchema,
   identity: attendanceIdentitySchema,
 });
 export type IssuePinResponse = z.infer<typeof issuePinResponseSchema>;
 
+/** A custom PIN: the Owner already knows it, so it is never echoed back. */
+export const issueCustomPinResponseSchema = z.strictObject({
+  pin: z.null(),
+  custom: z.literal(true),
+  identity: attendanceIdentitySchema,
+});
+export type IssueCustomPinResponse = z.infer<typeof issueCustomPinResponseSchema>;
+/** Either answer of `POST /attendance/identities/{personId}/pin`. */
+export const issuePinResultSchema = z.union([issuePinResponseSchema, issueCustomPinResponseSchema]);
+export type IssuePinResult = z.infer<typeof issuePinResultSchema>;
+
 export const setOwnPinRequestSchema = z.strictObject({
   currentPassword: z.string().min(1).max(1024),
   totpCode: z.string().regex(/^[0-9]{6}$/),
-  newPin: pinSchema,
+  newPin: sixDigitPinSchema,
 });
 export type SetOwnPinRequest = z.infer<typeof setOwnPinRequestSchema>;
 
@@ -473,13 +563,14 @@ export const setOwnPinResponseSchema = z.strictObject({
 export type SetOwnPinResponse = z.infer<typeof setOwnPinResponseSchema>;
 
 /**
- * Trivial PINs (KIOSK-SECURITY §4.2, P4-D4), as approved: one digit repeated (000000), an
- * ascending or descending run (123456, 987654), and the attendance number (employee ID) itself.
- * An ID is 5-10 digits and a PIN six, so "equal to the employee ID" is applied as "contains, or is
- * contained in, the employee ID" (BATCH-4.2-NOTES; ID-1). Returns the reason, or null when allowed.
+ * Trivial PINs (KIOSK-SECURITY §4.2, P4-D4), as approved: one digit repeated (0000, 000000), an
+ * ascending or descending run (1234, 123456, 987654), and the attendance number (employee ID)
+ * itself. An ID is 5-10 digits and a PIN 4-6, so "equal to the employee ID" is applied as
+ * "contains, or is contained in, the employee ID" (BATCH-4.2-NOTES; ID-1). The same rules apply
+ * to every length. Returns the reason, or null when allowed.
  */
 export function trivialPinReason(pin: string, attendanceNumber: string | null): string | null {
-  if (!KIOSK_PIN_PATTERN.test(pin)) return 'must be six digits';
+  if (!KIOSK_PIN_PATTERN.test(pin)) return 'must be 4 to 6 digits';
   const d = [...pin].map(Number);
   if (d.every((x) => x === d[0])) return 'must not repeat one digit';
   const steps = d.slice(1).map((x, i) => x - (d[i] as number));

@@ -9,9 +9,9 @@ import { cx } from '@/lib/cx';
  * The value lives only in the parent's memory and is never written anywhere. A PIN is shown as
  * dots and its digits are never announced; the employee ID is not secret and is shown.
  *
- * `length` is the most digits accepted. With `minLength` (variable length, e.g. an employee ID
- * of 5 to 10 digits) the entry is complete from `minLength` digits; it never advances by itself,
- * the person always presses the submit key.
+ * `length` is the most digits accepted. With `minLength` (variable length: an employee ID of 5 to
+ * 10 digits, a PIN of 4 to 6) the entry is complete from `minLength` digits; it never advances by
+ * itself, the person always presses the submit key.
  */
 export function PinPad({
   label,
@@ -71,7 +71,9 @@ export function PinPad({
           role="img"
           aria-label={
             masked
-              ? `${value.length} of ${length} digits entered`
+              ? variable
+                ? `${value.length} ${value.length === 1 ? 'digit' : 'digits'} entered (${min} to ${length} digits)`
+                : `${value.length} of ${length} digits entered`
               : variable && value.length > 0
                 ? `Entered ${value.split('').join(' ')} (${min} to ${length} digits)`
                 : value.length > 0

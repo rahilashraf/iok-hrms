@@ -22,10 +22,25 @@ import { presenceChoices as presenceChoicesFor } from '../attendance-presence/pr
 
 type Tx = Prisma.TransactionClient;
 
-/** P4-D5 as corrected by review F15 (KIOSK-SECURITY §4.4). */
+/**
+ * P4-D5 as corrected by review F15 (KIOSK-SECURITY §4.4), hardened for 4-digit custom PINs (Owner
+ * decision 2026-12-30, KIOSK-SECURITY §4.4a):
+ * - a Person's lock on one device doubles with each earlier lock of that Person on that device in
+ *   the last 24 hours, from 15 minutes up to 24 hours. Only a PIN reset or an administrative
+ *   unlock restarts the escalation (`failure_epoch_at`); a successful identification does not;
+ * - a successful identification lifts that Person's device locks on every device, so locking a
+ *   Person on one tablet does not keep them off another;
+ * - a device-independent cumulative limit: 25 wrong PINs within 30 days (since the last PIN reset
+ *   or unlock) lock the Person on every device until an administrator unlocks or resets the PIN
+ *   (bounded at 30 days); the 10th raises an administrator notice, so slow guessing kept below
+ *   the limit is never silent. Successful identifications do not restart this count.
+ * A single tablet still locks the Person on that tablet only below these limits (review F15).
+ */
 export const LOCKOUT = Object.freeze({
   deviceFailures: 5,
   deviceLockMs: 15 * 60_000,
+  deviceMaxLockMs: 24 * 3_600_000,
+  deviceLockWindowMs: 24 * 3_600_000,
   personFailures: 10,
   personDistinctDevices: 3,
   personWindowMs: 24 * 3_600_000,
@@ -36,6 +51,10 @@ export const LOCKOUT = Object.freeze({
   deviceThrottleSpacingMs: 10_000,
   organizationFailuresPerHour: 100,
   repeatedDeviceLocks: 2,
+  cumulativeFailures: 25,
+  cumulativeNoticeFailures: 10,
+  cumulativeWindowMs: 30 * 86_400_000,
+  cumulativeLockMs: 30 * 86_400_000,
 });
 
 const IDENTIFY_LOCK_CLASS = 7_402;
@@ -150,7 +169,7 @@ export class KioskIdentifyService {
     if (!pepper) {
       throw new AppException('SERVICE_UNAVAILABLE', { detail: 'Kiosk PINs are not configured.' });
     }
-    const now = this.clock.now();
+    let now = this.clock.now();
     const hmac = numberHmac(pepper, body.attendanceNumber);
     const result = await this.prisma.$transaction(
       async (tx) => {
@@ -174,6 +193,10 @@ export class KioskIdentifyService {
           WHERE i.attendance_number = ${body.attendanceNumber}
           FOR UPDATE OF i`;
         const identity = rows[0];
+        // Review A3: time is read again once the identity row is held, so an attempt that waited
+        // for a concurrent unlock or PIN reset is dated after it and is counted from it.
+        const later = this.clock.now();
+        if (later > now) now = later;
         if (!identity) {
           await kioskEligibility(tx, NIL_PERSON, now);
           await loadAttendanceState(tx, NIL_PERSON, now, today, { lock: false });
@@ -224,15 +247,17 @@ export class KioskIdentifyService {
           return { kind: 'failed' as const };
         }
 
-        // The PIN is right: this device's count and the Person-wide count restart.
+        // The PIN is right: the Person's consecutive counts and device locks end on every device
+        // (§4.4a: an attacker cannot keep them off one tablet). The escalation history and the
+        // cumulative count stay: only a PIN reset or an administrative unlock restarts them.
         await tx.$executeRaw`
-          INSERT INTO kiosk_person_device_locks (person_id, device_id, consecutive_failures, updated_at)
-          VALUES (${personId}::uuid, ${ctx.deviceId}::uuid, 0, ${now}::timestamptz)
-          ON CONFLICT (person_id, device_id) DO UPDATE
-            SET consecutive_failures = 0, updated_at = EXCLUDED.updated_at`;
+          UPDATE kiosk_person_device_locks SET consecutive_failures = 0, locked_until = NULL,
+            updated_at = ${now}::timestamptz
+          WHERE person_id = ${personId}::uuid
+            AND (consecutive_failures <> 0 OR locked_until IS NOT NULL)`;
         await tx.$executeRaw`
-          UPDATE attendance_identities SET failure_epoch_at = ${now}::timestamptz, lock_level = 0
-          WHERE person_id = ${personId}::uuid`;
+          UPDATE attendance_identities SET lock_level = 0
+          WHERE person_id = ${personId}::uuid AND lock_level <> 0`;
         const actions = offeredActions(
           eligibility.eligible ? eligibility.policyActions : [],
           snapshot,
@@ -438,11 +463,21 @@ export class KioskIdentifyService {
     await this.fail(tx, ctx, now, pepper, hmac, personId, 'WRONG_PIN');
     const consecutive = previousConsecutive + 1;
     if (consecutive >= LOCKOUT.deviceFailures) {
+      // Escalation (§4.4a): earlier locks of this Person on this device in the window, counted
+      // from the last PIN reset or unlock only (failure_epoch_at); neither a success nor a
+      // Person-wide lock restarts it.
+      const earlier = await tx.$queryRaw<{ n: bigint }[]>`
+        SELECT count(*) AS n FROM kiosk_security_events
+        WHERE type = 'PERSON_DEVICE_LOCKED' AND person_id = ${personId}::uuid
+          AND device_id = ${ctx.deviceId}::uuid
+          AND occurred_at > ${new Date(now.getTime() - LOCKOUT.deviceLockWindowMs)}::timestamptz
+          AND occurred_at >= ${identity.failure_epoch_at}::timestamptz`;
+      const ms = deviceLockMs(Number(earlier[0]?.n ?? 0));
       await tx.$executeRaw`
         INSERT INTO kiosk_person_device_locks (person_id, device_id, consecutive_failures,
                                                locked_until, last_locked_at, updated_at)
         VALUES (${personId}::uuid, ${ctx.deviceId}::uuid, 0,
-                ${new Date(now.getTime() + LOCKOUT.deviceLockMs)}::timestamptz, ${now}::timestamptz,
+                ${new Date(now.getTime() + ms)}::timestamptz, ${now}::timestamptz,
                 ${now}::timestamptz)
         ON CONFLICT (person_id, device_id) DO UPDATE SET consecutive_failures = 0,
           locked_until = EXCLUDED.locked_until, last_locked_at = EXCLUDED.last_locked_at,
@@ -452,7 +487,7 @@ export class KioskIdentifyService {
         at: now,
         personId,
         deviceId: ctx.deviceId,
-        details: { minutes: LOCKOUT.deviceLockMs / 60_000 },
+        details: { minutes: ms / 60_000 },
       });
       const locks = await tx.$queryRaw<{ n: bigint }[]>`
         SELECT count(*) AS n FROM kiosk_security_events
@@ -473,27 +508,39 @@ export class KioskIdentifyService {
         ON CONFLICT (person_id, device_id) DO UPDATE
           SET consecutive_failures = EXCLUDED.consecutive_failures, updated_at = EXCLUDED.updated_at`;
     }
-    // Person-wide: 10 wrong PINs within 24 h (since the last reset) on at least 3 devices.
+    // Person-wide: 10 wrong PINs within 24 h on at least 3 devices, counted since the last PIN
+    // reset or unlock, the last successful identification and the end of the last Person-wide
+    // lock (no wrong PIN is counted during a lock: those attempts are refused as LOCKED_PERSON).
+    const lastSuccess = await tx.$queryRaw<{ at: Date | null }[]>`
+      SELECT max(occurred_at) AS at FROM kiosk_auth_attempts
+      WHERE person_id = ${personId}::uuid AND outcome = 'SUCCESS'
+        AND occurred_at > ${new Date(now.getTime() - LOCKOUT.personWindowMs)}::timestamptz`;
     const since = new Date(
-      Math.max(now.getTime() - LOCKOUT.personWindowMs, identity.failure_epoch_at.getTime()),
+      Math.max(
+        now.getTime() - LOCKOUT.personWindowMs,
+        identity.failure_epoch_at.getTime(),
+        lastSuccess[0]?.at?.getTime() ?? 0,
+        identity.locked_until?.getTime() ?? 0,
+      ),
     );
     const totals = await tx.$queryRaw<{ n: bigint; devices: bigint }[]>`
       SELECT count(*) AS n, count(DISTINCT device_id) AS devices
       FROM kiosk_auth_attempts
       WHERE person_id = ${personId}::uuid AND outcome = 'WRONG_PIN'
-        AND occurred_at >= ${since}::timestamptz`;
+        AND occurred_at > ${since}::timestamptz`;
     const n = Number(totals[0]?.n ?? 0);
     const devices = Number(totals[0]?.devices ?? 0);
+    let lockedUntil: Date | null = null;
     if (n >= LOCKOUT.personFailures && devices >= LOCKOUT.personDistinctDevices) {
       const ms = Math.min(
         LOCKOUT.personMaxLockMs,
         LOCKOUT.personBaseLockMs * 2 ** identity.lock_level,
       );
+      lockedUntil = new Date(now.getTime() + ms);
       await tx.$executeRaw`
         UPDATE attendance_identities SET
-          locked_until = ${new Date(now.getTime() + ms)}::timestamptz,
-          lock_level = LEAST(lock_level + 1, 10), failure_epoch_at = ${now}::timestamptz,
-          updated_at = ${now}::timestamptz
+          locked_until = ${lockedUntil}::timestamptz,
+          lock_level = LEAST(lock_level + 1, 10), updated_at = ${now}::timestamptz
         WHERE person_id = ${personId}::uuid`;
       await recordSecurityEvent(tx, {
         type: 'PERSON_LOCKED',
@@ -502,7 +549,65 @@ export class KioskIdentifyService {
         details: { minutes: ms / 60_000, devices, failures: n },
       });
     }
+    // §4.4a cumulative limit, independent of devices, networks and successes: bounds online
+    // guessing of a short PIN however the attempts are spread, and announces slow guessing early.
+    const windowSince = new Date(
+      Math.max(now.getTime() - LOCKOUT.cumulativeWindowMs, identity.failure_epoch_at.getTime()),
+    );
+    const cumulative = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT count(*) AS n FROM kiosk_auth_attempts
+      WHERE person_id = ${personId}::uuid AND outcome = 'WRONG_PIN'
+        AND occurred_at >= ${windowSince}::timestamptz`;
+    const cumulativeN = Number(cumulative[0]?.n ?? 0);
+    // One repeated-attempts notice per Person per day: a second device lock at the same failure
+    // has already raised one.
+    const alreadyNoticed =
+      cumulativeN === LOCKOUT.cumulativeNoticeFailures &&
+      Number(
+        (
+          await tx.$queryRaw<{ n: bigint }[]>`
+            SELECT count(*) AS n FROM kiosk_security_events
+            WHERE type = 'PERSON_REPEATED_DEVICE_LOCKS' AND person_id = ${personId}::uuid
+              AND occurred_at > ${new Date(now.getTime() - 86_400_000)}::timestamptz`
+        )[0]?.n ?? 0,
+      ) > 0;
+    if (cumulativeN === LOCKOUT.cumulativeNoticeFailures && !alreadyNoticed) {
+      await recordSecurityEvent(tx, {
+        type: 'PERSON_REPEATED_DEVICE_LOCKS',
+        at: now,
+        personId,
+        details: {
+          wrongPins: cumulativeN,
+          windowDays: LOCKOUT.cumulativeWindowMs / 86_400_000,
+        },
+      });
+    }
+    if (cumulativeN >= LOCKOUT.cumulativeFailures) {
+      const until = new Date(now.getTime() + LOCKOUT.cumulativeLockMs);
+      if (!lockedUntil || lockedUntil < until) {
+        await tx.$executeRaw`
+          UPDATE attendance_identities SET locked_until = ${until}::timestamptz,
+            updated_at = ${now}::timestamptz
+          WHERE person_id = ${personId}::uuid`;
+        await recordSecurityEvent(tx, {
+          type: 'PERSON_LOCKED',
+          at: now,
+          personId,
+          details: {
+            cumulativeLimit: true,
+            failures: cumulativeN,
+            windowDays: LOCKOUT.cumulativeWindowMs / 86_400_000,
+            untilAdministratorUnlock: true,
+          },
+        });
+      }
+    }
   }
+}
+
+/** §4.4a: 15 min, 30 min, 1 h, 2 h, … doubling per earlier lock, at most 24 h. */
+export function deviceLockMs(earlierLocks: number): number {
+  return Math.min(LOCKOUT.deviceMaxLockMs, LOCKOUT.deviceLockMs * 2 ** Math.min(earlierLocks, 20));
 }
 
 /** The organization-local date (age protection is decided per local date). */

@@ -1,4 +1,6 @@
+import { randomInt } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
+import { trivialPinReason } from '@iok/contracts';
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 import { closeDb, db, tag } from './support/fixtures';
 import {
@@ -507,6 +509,81 @@ test('own PIN refused; every-assignment rule; other-program and age-protected Pe
     await expect(page.getByText('This is not available')).toBeVisible();
     await expect(page.getByText(p.family)).toHaveCount(0);
   }
+});
+
+test('custom PIN: Owner only; typed twice; trivial, mismatched and reason-carrying PINs refused; never shown or stored', async ({
+  page,
+}) => {
+  // A PIN administrator who is not an Owner gets the random PIN only (no choice offered).
+  await as(page, w.pinAdmin);
+  await page.goto(`/attendance/pins/${w.people.target.id}`);
+  await page.getByRole('button', { name: 'Reset the PIN' }).click();
+  let dialog = page.getByRole('dialog', { name: 'Reset the PIN' });
+  await expect(dialog.getByRole('group', { name: 'How the PIN is chosen' })).toHaveCount(0);
+  await expect(dialog.getByLabel('New PIN', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  // The Owner chooses.
+  const p = w.people.multi;
+  let pin: string;
+  do {
+    pin = `0${String(randomInt(1000)).padStart(3, '0')}`;
+  } while (trivialPinReason(pin, p.employeeId));
+  await as(page, w.owner);
+  await page.goto(`/attendance/pins/${p.id}`);
+  await page.getByRole('button', { name: 'Issue a PIN' }).click();
+  dialog = page.getByRole('dialog', { name: 'Issue a PIN' });
+  const group = dialog.getByRole('group', { name: 'How the PIN is chosen' });
+  await expect(group.getByLabel(/Generate a random 6-digit PIN/)).toBeChecked();
+  await group.getByLabel(/Enter a PIN I choose/).check();
+  await expect(dialog.getByText(/Do not reuse a door, alarm, phone or bank code/)).toBeVisible();
+  await expect(dialog.getByLabel('New PIN', { exact: true })).toHaveAttribute(
+    'inputmode',
+    'numeric',
+  );
+  await expect(dialog.getByLabel('New PIN', { exact: true })).toHaveAttribute(
+    'autocomplete',
+    'off',
+  );
+  await dialog.getByLabel('Reason for this change').fill('Synthetic: Owner-chosen PIN');
+  // Only digits are kept (the field also holds at most six characters).
+  await dialog.getByLabel('New PIN', { exact: true }).fill('12ab34');
+  await expect(dialog.getByLabel('New PIN', { exact: true })).toHaveValue('1234');
+  await dialog.getByRole('button', { name: 'Set this PIN' }).click();
+  await expect(dialog.getByText('The PIN must not be a run of consecutive digits.')).toBeVisible();
+  await dialog.getByLabel('New PIN', { exact: true }).fill(pin);
+  await dialog.getByLabel('Confirm new PIN').fill(`${pin.slice(0, 3)}${(Number(pin[3]) + 1) % 10}`);
+  await dialog.getByRole('button', { name: 'Set this PIN' }).click();
+  await expect(dialog.getByText('The two PINs do not match.')).toBeVisible();
+  await dialog.getByLabel('Confirm new PIN').fill(pin);
+  await dialog.getByLabel('Reason for this change').fill(`Synthetic: PIN ${pin}`);
+  await dialog.getByRole('button', { name: 'Set this PIN' }).click();
+  await expect(dialog.getByText('Do not write the PIN in the reason.')).toBeVisible();
+  expect(await auditCount('attendance.pin.issued', p.id)).toBe(0);
+  await dialog.getByLabel('Reason for this change').fill('Synthetic: Owner-chosen PIN');
+  const response = page.waitForResponse((r) => r.url().endsWith(`/identities/${p.id}/pin`));
+  await dialog.getByRole('button', { name: 'Set this PIN' }).click();
+  const res = await response;
+  expect(res.status()).toBe(200);
+  expect(res.headers()['cache-control']).toContain('no-store');
+  expect(await res.text()).not.toContain(pin);
+  await expect(dialog).toBeHidden();
+  await expect(page.getByTestId('one-time-secret')).toHaveCount(0);
+  await expect(
+    page.getByText('The custom PIN is set. It is not shown again or stored in readable form.'),
+  ).toBeVisible();
+  expect(await page.content()).not.toContain(pin);
+  expect(await browserStorage(page)).not.toContain(pin);
+  const audit = await db().query<{ details: unknown; reason: string }>(
+    `SELECT details, reason FROM audit_events WHERE action = 'attendance.pin.issued' AND subject_id = $1`,
+    [p.id],
+  );
+  expect(audit.rows.map((r) => r.details)).toEqual([{ issuance: 'CUSTOM' }]);
+  expect(JSON.stringify(audit.rows)).not.toContain(pin);
+  const keys = await db().query<{ request_hash: Buffer; response_body: unknown }>(
+    'SELECT request_hash, response_body FROM idempotency_keys',
+  );
+  expect(JSON.stringify(keys.rows)).not.toContain(pin);
 });
 
 test('MFA is required, and a grant revoked mid-session is refused by the API', async ({ page }) => {

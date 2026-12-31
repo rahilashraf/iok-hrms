@@ -27,7 +27,10 @@ import {
   type KioskNetworksResponse,
   type KioskNonceResponse,
   kioskRotateRequestSchema,
+  type IssueCustomPinResponse,
+  type IssuePinRequest,
   type IssuePinResponse,
+  issuePinRequestSchema,
   type ReEnrollKioskResponse,
   type SetOwnPinRequest,
   setOwnPinRequestSchema,
@@ -207,10 +210,10 @@ export class KioskAdminController {
   async issuePin(
     @CurrentAuth() auth: AuthContext,
     @ValidatedParams(personParamsSchema) p: { personId: string },
-    @ValidatedBody(attendanceIdentityActionRequestSchema) body: AttendanceIdentityActionRequest,
+    @ValidatedBody(issuePinRequestSchema) body: IssuePinRequest,
     @IdempotencyKeyHeader() key: string | null,
     @Res({ passthrough: true }) res: Response,
-  ): Promise<IssuePinResponse> {
+  ): Promise<IssuePinResponse | IssueCustomPinResponse> {
     secret(res);
     const result = await this.identities.issuePin(auth, p.personId, body, key);
     res.status(result.status);

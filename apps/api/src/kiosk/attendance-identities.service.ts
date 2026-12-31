@@ -1,7 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { createHmac } from 'node:crypto';
 import {
   type AttendanceIdentity,
   type AttendanceIdentityActionRequest,
+  type IssueCustomPinResponse,
+  type IssuePinRequest,
   type IssuePinResponse,
   type SetOwnPinRequest,
   type SetOwnPinResponse,
@@ -50,6 +53,37 @@ const SELF_PIN_UNVERIFIED =
  * performed on a Person the caller's account is, or was, linked to, nor by an account whose link
  * history cannot be verified (`self-links.ts`, D3 with history). Audited, no override.
  */
+/**
+ * Custom kiosk PINs (Owner decision 2026-12-30): only an Owner, organization-wide, may choose a
+ * PIN for someone else (4 to 6 digits). Everyone else with PIN authority issues generated
+ * six-digit PINs only. Audited; no override.
+ */
+function customPinRefusal(personId: string): AccessRefusal {
+  return new AccessRefusal('FORBIDDEN', 'Only an Owner can set a custom kiosk PIN.', {
+    action: 'access.denied',
+    details: { required: ['OWNER'], where: 'custom_kiosk_pin' },
+    subject: { type: 'workforce.person', id: personId },
+  });
+}
+
+function isOwner(grants: readonly EffectiveGrant[]): boolean {
+  return grants.some((g) => g.roleKey === 'OWNER' && g.scopeType === 'ORGANIZATION');
+}
+
+/**
+ * What the idempotency record keeps for a custom PIN request: never the PIN, and never a plain
+ * hash of it (a 4-digit PIN would be recovered from an unkeyed hash in 10,000 tries). A keyed
+ * HMAC under the PIN pepper identifies "the same request" without revealing the PIN to anyone
+ * who can read the database but not the server secrets.
+ */
+function idempotencyBody(pepper: Pepper, personId: string, body: IssuePinRequest): unknown {
+  if (body.customPin === undefined) return { reason: body.reason };
+  const digest = createHmac('sha256', pepper.key)
+    .update(`custom-pin-request:${personId}:${body.customPin}`)
+    .digest('hex');
+  return { reason: body.reason, customPinDigest: digest };
+}
+
 function selfRefusal(personId: string, basis: SelfBasis): AccessRefusal {
   return new AccessRefusal('SELF_ENTRY', basis === 'unverified' ? SELF_PIN_UNVERIFIED : SELF_PIN, {
     action: 'access.denied',
@@ -118,31 +152,46 @@ export class AttendanceIdentitiesService {
     );
   }
 
-  /** P4-D4: a random PIN, shown once; a replay is `409 REPLAY_NOT_ALLOWED` (never stored). */
+  /**
+   * P4-D4: a random six-digit PIN, shown once; a replay is `409 REPLAY_NOT_ALLOWED` (never
+   * stored). With `customPin` (Owner only; Owner decision 2026-12-30) the Owner's chosen 4- to
+   * 6-digit PIN is stored instead and never echoed. Either way the previous PIN stops working at
+   * once, lockouts are cleared and a suspension is kept; the employee ID never changes.
+   */
   issuePin(
     auth: AuthContext,
     personId: string,
-    body: AttendanceIdentityActionRequest,
+    body: IssuePinRequest,
     key: string | null,
-  ): Promise<{ status: number; body: IssuePinResponse }> {
+  ): Promise<{ status: number; body: IssuePinResponse | IssueCustomPinResponse }> {
     const pepper = this.pepper();
+    const custom = body.customPin;
     return this.mutations.run(
       auth,
       [],
       async (tx, grants) => {
         await this.authorize(tx, auth, grants, personId, 'manage');
-        return this.idempotency.runSecret(
+        if (custom !== undefined && !isOwner(grants)) throw customPinRefusal(personId);
+        return this.idempotency.runSecret<IssuePinResponse | IssueCustomPinResponse>(
           tx,
           {
             actorUserId: auth.user.id,
             key,
             scope: `POST /attendance/identities/${personId}/pin`,
-            body,
+            body: idempotencyBody(pepper, personId, body),
           },
           async () => {
             const identity = await lockIdentity(tx, personId);
             if (!identity) throw numberRequired();
-            const pin = generatePin(identity.attendance_number);
+            if (custom !== undefined) {
+              const rule = trivialPinReason(custom, identity.attendance_number);
+              if (rule) {
+                throw new AppException('VALIDATION_FAILED', {
+                  errors: [{ location: 'body', path: 'customPin', code: 'custom', message: rule }],
+                });
+              }
+            }
+            const pin = custom ?? generatePin(identity.attendance_number);
             await this.storePin(tx, personId, pepper, pin, 'ADMIN_ISSUED', auth.user.id);
             await this.audit.record(
               {
@@ -150,10 +199,15 @@ export class AttendanceIdentitiesService {
                 actor: { type: 'USER', userId: auth.user.id },
                 subject: { type: 'workforce.person', id: personId },
                 reason: body.reason,
+                // How the PIN was chosen; never the PIN, its length or any digest of it.
+                details: { issuance: custom === undefined ? 'GENERATED' : 'CUSTOM' },
               },
               tx,
             );
-            return { status: 200, body: { pin, identity: await this.view(tx, personId) } };
+            const view = await this.view(tx, personId);
+            return custom === undefined
+              ? { status: 200, body: { pin, identity: view } }
+              : { status: 200, body: { pin: null, custom: true as const, identity: view } };
           },
         );
       },

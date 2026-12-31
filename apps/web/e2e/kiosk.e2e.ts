@@ -1,7 +1,10 @@
+import { randomInt } from 'node:crypto';
 import AxeBuilder from '@axe-core/playwright';
+import { trivialPinReason } from '@iok/contracts';
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 import { API_ORIGIN } from './env';
 import { closeDb } from './support/fixtures';
+import { call } from './support/scoped-world';
 import {
   buildKioskWorld,
   type KioskWorld,
@@ -168,7 +171,7 @@ test('a wrong PIN gets the generic message and the PIN is never shown', async ()
   await typeDigits(wrong);
   // Masked: the digits never appear on screen or in the accessible name.
   await expect(page.getByText(wrong)).toHaveCount(0);
-  await expect(page.getByRole('img', { name: '6 of 6 digits entered' })).toBeVisible();
+  await expect(page.getByRole('img', { name: '6 digits entered (4 to 6 digits)' })).toBeVisible();
   await tap('OK');
   await expect(page.getByRole('main').getByRole('alert')).toHaveText(
     'Employee ID or PIN not recognised.',
@@ -226,6 +229,61 @@ test('"Not me" returns to the start without recording anything', async () => {
   await expect(page.getByText(/^You're clocked in since/)).toBeVisible();
   await tap('Not me / Cancel');
   await backToPad();
+});
+
+/** A random non-trivial synthetic PIN of `digits` digits, starting with 0 (generated per run). */
+function randomPin(digits: number): string {
+  for (;;) {
+    const pin = `0${String(randomInt(10 ** (digits - 1))).padStart(digits - 1, '0')}`;
+    if (!trivialPinReason(pin, world.attendanceNumber) && pin !== world.pin) return pin;
+  }
+}
+
+async function setCustomPin(pin: string) {
+  await call(
+    world.owner,
+    'POST',
+    `/attendance/identities/${world.person.id}/pin`,
+    { reason: 'Synthetic e2e custom PIN', customPin: pin, customPinConfirmation: pin },
+    { key: true },
+  );
+}
+
+test('custom PINs of 4, 5 and 6 digits (leading zero) identify; OK waits for 4 digits; the old PIN stops working', async () => {
+  let previous = world.pin;
+  for (const digits of [4, 5, 6]) {
+    const pin = randomPin(digits);
+    await setCustomPin(pin);
+    await typeDigits(world.attendanceNumber);
+    await tap('Next');
+    await typeDigits(previous.slice(0, 3));
+    // Fewer than 4 digits: OK cannot be pressed.
+    await expect(page.getByRole('button', { name: 'OK', exact: true })).toBeDisabled();
+    await expect(page.getByText('4 to 6 digits, then OK')).toBeVisible();
+    for (let i = 0; i < 3; i++) await tap('Delete last digit');
+    // The previous PIN no longer works.
+    await typeDigits(previous);
+    await tap('OK');
+    await expect(page.getByRole('main').getByRole('alert')).toHaveText(
+      'Employee ID or PIN not recognised.',
+    );
+    await backToPad();
+    await typeDigits(world.attendanceNumber);
+    await tap('Next');
+    await typeDigits(pin);
+    await expect(
+      page.getByRole('img', { name: `${digits} digits entered (4 to 6 digits)` }),
+    ).toBeVisible();
+    // Masked: the digits never appear on screen.
+    await expect(page.getByText(pin)).toHaveCount(0);
+    await tap('OK');
+    await expect(page.getByRole('heading', { name: 'Is this you?' })).toBeVisible();
+    await tap('Not me');
+    await backToPad();
+    previous = pin;
+  }
+  // The suite's PIN again (as a six-digit custom PIN) for the tests that follow.
+  await setCustomPin(world.pin);
 });
 
 test('no answer after sending: "Not confirmed"; Try again replays the committed result once', async () => {

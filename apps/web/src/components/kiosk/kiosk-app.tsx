@@ -7,6 +7,8 @@ import {
   KIOSK_CODE_ALPHABET,
   KIOSK_CODE_LENGTH,
   KIOSK_HEARTBEAT_INTERVAL_MS,
+  KIOSK_PIN_MAX_DIGITS,
+  KIOSK_PIN_MIN_DIGITS,
   KIOSK_PIN_PATTERN,
   type KioskAttendanceState,
   type KioskCaptureAction,
@@ -49,8 +51,6 @@ export const CONFIRMATION_RESET_MS = 5_000;
 export const IDLE_RESET_MS = 20_000;
 /** The last part of the idle period, announced so a touch can extend it. */
 const IDLE_WARNING_MS = 5_000;
-
-const PIN_LENGTH = 6;
 
 interface Identified {
   readonly token: string;
@@ -637,7 +637,8 @@ function Body({
                 key="pin"
                 label="Enter your PIN"
                 value={screen.pin}
-                length={PIN_LENGTH}
+                length={KIOSK_PIN_MAX_DIGITS}
+                minLength={KIOSK_PIN_MIN_DIGITS}
                 masked
                 disabled={screen.busy}
                 onChange={(v) => onPadChange('pin', screen.number, v)}
