@@ -41,6 +41,7 @@ import {
 } from '@/lib/kiosk/device-readiness';
 import { clearCredential, loadCredential, saveCredential } from '@/lib/kiosk/device-store';
 import { generateDeviceKey } from '@/lib/kiosk/signing';
+import { registerKioskServiceWorker } from '@/lib/kiosk/pwa';
 import { PinPad } from './pin-pad';
 
 /** Reported in heartbeats (KIOSK-SECURITY §2.3). */
@@ -213,6 +214,11 @@ export function KioskApp() {
       clearInterval(timer);
     };
   }, [client, heartbeat]);
+
+  // Installable kiosk (IOK Attendance PWA): network-only service worker, /kiosk scope only.
+  useEffect(() => {
+    void registerKioskServiceWorker();
+  }, []);
 
   useEffect(() => {
     const update = () => setOffline(!navigator.onLine);

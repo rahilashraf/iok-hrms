@@ -53,6 +53,16 @@ export default tseslint.config(
     ...tseslint.configs.disableTypeChecked,
   },
   {
+    // The kiosk service worker is served as a static file (no bundler, no TypeScript project), so
+    // only the untyped rules apply, with service-worker globals.
+    files: ['apps/web/public/**/*.js'],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: {
+      ...tseslint.configs.disableTypeChecked.languageOptions,
+      globals: { ...globals.serviceworker },
+    },
+  },
+  {
     files: ['apps/api/src/**/*.ts'],
     rules: {
       // Decorated Nest classes legitimately have no members (modules) or only decorators.
