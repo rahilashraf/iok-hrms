@@ -3,7 +3,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { trivialPinReason } from '@iok/contracts';
 import { type BrowserContext, expect, type Page, test } from '@playwright/test';
 import { API_ORIGIN } from './env';
-import { closeDb } from './support/fixtures';
+import { closeDb, nextEmployeeId } from './support/fixtures';
 import { call } from './support/scoped-world';
 import {
   buildKioskWorld,
@@ -87,7 +87,7 @@ async function signIn(pin = world.pin) {
   await tap('Next');
   await expect(page.getByText('Enter your PIN')).toBeVisible();
   await typeDigits(pin);
-  await tap('OK');
+  await tap('Confirm');
 }
 
 async function identifyAndConfirm() {
@@ -172,7 +172,7 @@ test('a wrong PIN gets the generic message and the PIN is never shown', async ()
   // Masked: the digits never appear on screen or in the accessible name.
   await expect(page.getByText(wrong)).toHaveCount(0);
   await expect(page.getByRole('img', { name: '6 digits entered (4 to 6 digits)' })).toBeVisible();
-  await tap('OK');
+  await tap('Confirm');
   await expect(page.getByRole('main').getByRole('alert')).toHaveText(
     'Employee ID or PIN not recognised.',
   );
@@ -187,6 +187,175 @@ test('an all-zero employee ID is refused on the pad with the generic message (no
   );
   await expect(page.getByText('Enter your PIN')).toHaveCount(0);
   await expect(page.getByText('Enter your employee ID')).toBeVisible();
+});
+
+/** WCAG contrast ratio of an element's text colour on its background colour (both opaque). */
+async function textContrast(name: string): Promise<{ ratio: number; fg: string; bg: string }> {
+  return page.getByRole('button', { name, exact: true }).evaluate((el) => {
+    const style = getComputedStyle(el);
+    const rgb = (c: string) => {
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      ctx.fillStyle = c;
+      ctx.fillRect(0, 0, 1, 1);
+      return [...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+    };
+    const lum = (c: number[]) => {
+      const [r, g, b] = c.map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const fg = rgb(style.color);
+    const bg = rgb(style.backgroundColor);
+    const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+    return {
+      ratio: (hi! + 0.05) / (lo! + 0.05),
+      fg: fg.join(','),
+      bg: bg.join(','),
+    };
+  });
+}
+
+/** The employee ID field's on-screen box (CSS pixels). */
+async function idFieldBox() {
+  const box = await page.getByTestId('pad-entry-field').boundingBox();
+  expect(box).not.toBeNull();
+  return box!;
+}
+
+test('hotfix: the employee ID is one fixed-size field; Next and Confirm stay visible in every state', async () => {
+  const field = page.getByTestId('pad-entry-field');
+  const next = page.getByRole('button', { name: 'Next', exact: true });
+  for (const viewport of [PORTRAIT, LANDSCAPE]) {
+    await page.setViewportSize(viewport);
+    await backToPad();
+    if ((await field.textContent()) !== '') await tap('Clear');
+    // No native text control: the tablet keyboard cannot open; no digit-count instruction.
+    await expect(page.locator('main input, main textarea, main [contenteditable]')).toHaveCount(0);
+    await expect(page.getByRole('main').getByText(/digits/)).toHaveCount(0);
+    // Empty: nothing shown, Next visible but disabled, its label legible.
+    await expect(field).toHaveText('');
+    await expect(field).toHaveAccessibleName('Nothing entered');
+    await expect(next).toBeVisible();
+    await expect(next).toHaveText('Next');
+    await expect(next).toBeDisabled();
+    expect((await textContrast('Next')).ratio).toBeGreaterThanOrEqual(4.5);
+    const empty = await idFieldBox();
+    // Partial (leading zeros kept), shortest valid, 8 digits, 10 digits: same field size.
+    const sizes = [];
+    for (const [digits, enabled] of [
+      ['0012', false],
+      ['00123', true],
+      ['00123456', true],
+      ['0012345678', true],
+    ] as const) {
+      if ((await field.textContent()) !== '') await tap('Clear');
+      await typeDigits(digits);
+      await expect(field).toHaveText(digits);
+      await expect(field).toHaveAccessibleName(`Entered ${digits.split('').join(' ')}`);
+      if (enabled) await expect(next).toBeEnabled();
+      else await expect(next).toBeDisabled();
+      sizes.push(await idFieldBox());
+      // The digits fit inside the field (never clipped or wrapped).
+      const fits = await field.evaluate((el) => el.scrollWidth <= el.clientWidth);
+      expect(fits).toBe(true);
+    }
+    // Same size at every length (the position is compared once the earlier alert is gone).
+    for (const box of sizes) {
+      expect({ width: box.width, height: box.height }).toEqual({
+        width: empty.width,
+        height: empty.height,
+      });
+      expect(box).toEqual(sizes[0]);
+    }
+    // Enabled: white on brand, legible.
+    const enabled = await textContrast('Next');
+    expect(enabled.ratio).toBeGreaterThanOrEqual(4.5);
+    expect(enabled.fg).toBe('255,255,255');
+    // Ten digits: the digit keys are disabled and a hardware key adds nothing.
+    await expect(page.getByRole('button', { name: 'digit 1' })).toBeDisabled();
+    await page.keyboard.press('9');
+    await expect(field).toHaveText('0012345678');
+    // Backspace removes one digit; Clear empties the field.
+    await tap('Delete last digit');
+    await expect(field).toHaveText('001234567');
+    await tap('Clear');
+    await expect(field).toHaveText('');
+    await expect(page.getByRole('button', { name: 'Clear', exact: true })).toBeDisabled();
+    await expectNoScroll();
+    await axe(`employee ID field (${viewport.width}x${viewport.height})`);
+
+    // A shorter valid ID moves on to the PIN step (whether it exists is only checked with the PIN).
+    await typeDigits('00123');
+    await tap('Next');
+    await expect(page.getByText('Enter your PIN')).toBeVisible();
+    const confirm = page.getByRole('button', { name: 'Confirm', exact: true });
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toHaveText('Confirm');
+    await expect(confirm).toBeDisabled();
+    expect((await textContrast('Confirm')).ratio).toBeGreaterThanOrEqual(4.5);
+    await typeDigits('0000');
+    await expect(confirm).toBeEnabled();
+    const pinEnabled = await textContrast('Confirm');
+    expect(pinEnabled.ratio).toBeGreaterThanOrEqual(4.5);
+    expect(pinEnabled.fg).toBe('255,255,255');
+    // The PIN stays masked; Clear empties it.
+    await expect(page.getByText('0000')).toHaveCount(0);
+    await expect(page.getByRole('img', { name: '4 digits entered (4 to 6 digits)' })).toBeVisible();
+    await tap('Clear');
+    await expect(page.getByRole('img', { name: '0 digits entered (4 to 6 digits)' })).toBeVisible();
+    await expect(confirm).toBeDisabled();
+    await expectNoScroll();
+    await axe(`PIN step (${viewport.width}x${viewport.height})`);
+    await tap('Start again');
+  }
+  await page.setViewportSize(PORTRAIT);
+  await backToPad();
+});
+
+test('hotfix: while the PIN is checked, Confirm keeps its visible label (loading state)', async () => {
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route('**/api/v1/kiosk/identify', async (route) => {
+    await held;
+    await route.continue();
+  });
+  try {
+    await typeDigits(world.attendanceNumber);
+    await tap('Next');
+    await typeDigits(world.pin);
+    await tap('Confirm');
+    await expect(page.getByRole('status').filter({ hasText: 'Checking…' })).toBeVisible();
+    const confirm = page.getByRole('button', { name: 'Confirm', exact: true });
+    await expect(confirm).toBeDisabled();
+    await expect(confirm).toHaveText('Confirm');
+    expect((await textContrast('Confirm')).ratio).toBeGreaterThanOrEqual(4.5);
+  } finally {
+    release();
+  }
+  await expect(page.getByRole('heading', { name: 'Is this you?' })).toBeVisible();
+  await page.unroute('**/api/v1/kiosk/identify');
+  await tap('Not me');
+  await backToPad();
+});
+
+test('hotfix: an 8-digit ID with leading zeros and a 10-digit ID identify exactly as typed', async () => {
+  const leading = `0${await nextEmployeeId(7)}`;
+  const ten = await nextEmployeeId(10);
+  for (const employeeId of [leading, ten]) {
+    const other = await buildKioskWorld({ employeeId });
+    expect(other.attendanceNumber).toBe(employeeId);
+    await typeDigits(employeeId);
+    await expect(page.getByTestId('pad-entry-field')).toHaveText(employeeId);
+    await tap('Next');
+    await typeDigits(other.pin);
+    await tap('Confirm');
+    await expect(page.getByRole('heading', { name: 'Is this you?' })).toBeVisible();
+    await expect(page.getByText(other.person.displayName, { exact: true })).toBeVisible();
+    await tap('Not me');
+    await backToPad();
+  }
 });
 
 test('identify, confirm identity, clock in: success only after the server confirms', async () => {
@@ -249,7 +418,7 @@ async function setCustomPin(pin: string) {
   );
 }
 
-test('custom PINs of 4, 5 and 6 digits (leading zero) identify; OK waits for 4 digits; the old PIN stops working', async () => {
+test('custom PINs of 4, 5 and 6 digits (leading zero) identify; Confirm waits for 4 digits; the old PIN stops working', async () => {
   let previous = world.pin;
   for (const digits of [4, 5, 6]) {
     const pin = randomPin(digits);
@@ -257,13 +426,13 @@ test('custom PINs of 4, 5 and 6 digits (leading zero) identify; OK waits for 4 d
     await typeDigits(world.attendanceNumber);
     await tap('Next');
     await typeDigits(previous.slice(0, 3));
-    // Fewer than 4 digits: OK cannot be pressed.
-    await expect(page.getByRole('button', { name: 'OK', exact: true })).toBeDisabled();
-    await expect(page.getByText('4 to 6 digits, then OK')).toBeVisible();
+    // Fewer than 4 digits: Confirm cannot be pressed.
+    await expect(page.getByRole('button', { name: 'Confirm', exact: true })).toBeDisabled();
+    await expect(page.getByText('4 to 6 digits, then Confirm')).toBeVisible();
     for (let i = 0; i < 3; i++) await tap('Delete last digit');
     // The previous PIN no longer works.
     await typeDigits(previous);
-    await tap('OK');
+    await tap('Confirm');
     await expect(page.getByRole('main').getByRole('alert')).toHaveText(
       'Employee ID or PIN not recognised.',
     );
@@ -276,7 +445,7 @@ test('custom PINs of 4, 5 and 6 digits (leading zero) identify; OK waits for 4 d
     ).toBeVisible();
     // Masked: the digits never appear on screen.
     await expect(page.getByText(pin)).toHaveCount(0);
-    await tap('OK');
+    await tap('Confirm');
     await expect(page.getByRole('heading', { name: 'Is this you?' })).toBeVisible();
     await tap('Not me');
     await backToPad();

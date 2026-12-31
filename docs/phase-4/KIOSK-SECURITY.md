@@ -2,7 +2,7 @@
 
 **Status: architecture APPROVED by the Owner on 2026-11-18 (OPEN-DECISIONS §0). Implementation is not authorized: each batch needs separate authorization (ROADMAP).** **Batch 4.2 (2026-11-21) implements the kiosk device and PIN authentication parts; the implemented contract, deviations and residuals are in [BATCH-4.2-NOTES.md](BATCH-4.2-NOTES.md).**
 
-> **Terminology (since 2026-12-25, EMPLOYEE-ID.md).** The kiosk "attendance number" is the Person's permanent **employee ID**: 5–10 digits, not all zeros, entered manually at profile creation, possibly sequential, and visible in the workforce directory. It is not a secret. At the kiosk the person types the employee ID on the keypad and presses **Next**, then the 6-digit PIN and **OK**. Protection rests on the PIN together with the per-Person and per-(device, Person) lockouts and the per-device throttle (§4.4), never on the ID being hard to guess. Earlier sections keep the historical term "attendance number" where they record the original decision.
+> **Terminology (since 2026-12-25, EMPLOYEE-ID.md).** The kiosk "attendance number" is the Person's permanent **employee ID**: 5–10 digits, not all zeros, entered manually at profile creation, possibly sequential, and visible in the workforce directory. It is not a secret. At the kiosk the person types the employee ID on the keypad and presses **Next**, then the PIN (4 to 6 digits) and **Confirm** (labelled **OK** before the 2026-12-31 kiosk hotfix). Protection rests on the PIN together with the per-Person and per-(device, Person) lockouts and the per-device throttle (§4.4), never on the ID being hard to guess. Earlier sections keep the historical term "attendance number" where they record the original decision.
 
 ## Approved constraints
 
@@ -110,7 +110,7 @@ sequenceDiagram
 
 Added before go-live at the Owner's request. Everything in §4.2 still applies; this adds one option.
 
-- **Lengths:** a kiosk PIN is **4, 5 or 6 digits**, kept as text, so leading zeros count (`0482` and `482` are different, and `482` is invalid). The kiosk pad accepts 4 to 6 digits and waits for **OK**: it never submits on its own, so a 4-digit prefix of a longer PIN is never sent by accident.
+- **Lengths:** a kiosk PIN is **4, 5 or 6 digits**, kept as text, so leading zeros count (`0482` and `482` are different, and `482` is invalid). The kiosk pad accepts 4 to 6 digits and waits for **Confirm**: it never submits on its own, so a 4-digit prefix of a longer PIN is never sent by accident.
 - **Who:** only an **Owner** (the built-in Owner role, organization-wide) may enter a PIN of their choice for someone else. The API enforces this. Everyone else with `attendance.manage_pins`, including organization-wide PIN administrators, can still only issue the random PIN. A refusal is `403 FORBIDDEN`, audited as `access.denied` with `{where: "custom_kiosk_pin"}`. The self-administration rule (§0r item 1) applies to the Owner too.
 - **Random PINs are unchanged:** still 6 digits, shown once. Self-set PINs (`/me/attendance/pin`) also stay 6 digits.
 - **Entry:** the PIN is typed twice, and a mismatch is refused (`customPinConfirmation`). The §4.2 trivial-PIN rules apply at every length: one repeated digit, a run of consecutive digits, and no PIN that contains the employee ID or is contained in it. With 4 digits the last rule refuses more PINs, which is intended. A reason that contains the PIN is refused, because the reason is kept in the audit log.
