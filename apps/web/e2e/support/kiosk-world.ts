@@ -25,7 +25,11 @@ function letters(n = 10): string {
   return Array.from({ length: n }, () => String.fromCharCode(97 + randomInt(26))).join('');
 }
 
-export async function buildKioskWorld(): Promise<KioskWorld> {
+/**
+ * `employeeId`: a specific synthetic employee ID (for example one with leading zeros, or ten
+ * digits) instead of the next free 7-digit one. The caller keeps it unique.
+ */
+export async function buildKioskWorld(opts: { employeeId?: string } = {}): Promise<KioskWorld> {
   const owner = await signedInAccount(['OWNER'], { displayName: `Kiosk Owner ${tag()}` });
   const program = await call<{ id: string }>(owner, 'POST', '/organization/programs', {
     name: `Synthetic Kiosk Program ${tag()}`,
@@ -40,7 +44,7 @@ export async function buildKioskWorld(): Promise<KioskWorld> {
   const given = 'Kiosktest';
   const family = `Synth${letters()}`;
   // The kiosk tests use a 7-digit employee ID (5 to 10 digits are accepted).
-  const employeeId = await nextEmployeeId(7);
+  const employeeId = opts.employeeId ?? (await nextEmployeeId(7));
   const person = await call<{ id: string }>(owner, 'POST', '/people', {
     employeeId,
     legalGivenNames: given,
