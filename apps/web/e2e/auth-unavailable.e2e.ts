@@ -21,15 +21,27 @@ const STUB_WEB_ORIGIN = `http://localhost:${STUB_WEB_PORT}`;
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 const NEXT_CLI = createRequire(join(WEB_DIR, 'package.json')).resolve('next/dist/bin/next');
 
-/** Refuse to start when something already listens on the port (e.g. an orphan of a killed run). */
+/**
+ * Refuse to start when something already listens on the port (e.g. an orphan of a killed run),
+ * on IPv4 or IPv6 loopback: `localhost` may resolve to either. A family this host does not
+ * have (no `::1`) is not a conflict.
+ */
 async function assertPortFree(port: number): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const probe = createTcpServer();
-    probe.once('error', () =>
-      reject(new Error(`port ${port} is already in use; stop that process before this suite`)),
-    );
-    probe.listen(port, 'localhost', () => probe.close(() => resolve()));
-  });
+  for (const host of ['127.0.0.1', '::1']) {
+    await new Promise<void>((resolve, reject) => {
+      const probe = createTcpServer();
+      probe.once('error', (error: NodeJS.ErrnoException) => {
+        if (error.code === 'EADDRINUSE') {
+          reject(new Error(`port ${port} is already in use; stop that process before this suite`));
+        } else if (error.code === 'EADDRNOTAVAIL' || error.code === 'EAFNOSUPPORT') {
+          resolve();
+        } else {
+          reject(error);
+        }
+      });
+      probe.listen(port, host, () => probe.close(() => resolve()));
+    });
+  }
 }
 
 let stubApi: Server | undefined;
