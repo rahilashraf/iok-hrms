@@ -1,0 +1,23 @@
+{
+  "id": "/kiosk",
+  "name": "IOK Attendance",
+  "short_name": "IOK Attendance",
+  "description": "IOK attendance kiosk. Online only.",
+  "start_url": "/kiosk",
+  "scope": "/kiosk",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f5f6f8",
+  "theme_color": "#f5f6f8",
+  "prefer_related_applications": false,
+  "icons": [
+    { "src": "/kiosk/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/kiosk/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    {
+      "src": "/kiosk/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
