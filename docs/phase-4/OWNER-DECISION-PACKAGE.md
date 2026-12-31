@@ -111,7 +111,7 @@ P4-R5 is met when each of TF1–TF6 is resolved or dispositioned by an explicit 
 **8. IOK egress IP addresses (D-I8)** — **OPEN**
 
 - Options: (a) supply them now; (b) record them on site on Dec 30 from a tablet on IOK Wi-Fi (checklist 0.5).
-- **Recommendation: (b) if not known now.** FLAG mode records and flags unexpected networks; it never refuses a punch. Until the addresses are entered, captures may be flagged.
+- **Recommendation: (b) if not known now.** FLAG mode records and flags unexpected networks; it never refuses a punch. Until the addresses are entered, captures may be flagged. _(Correction, 2026-12-31, Phase 1–4 closure C2: with no addresses entered for a location, the API compares nothing and flags nothing. Captures are flagged only once at least one network is registered for the location and the request's client address is outside all of them; see `KIOSK-SECURITY.md` §3, "no allowlist means no flag".)_
 - Blocks: G5.
 
 **9. Kiosk runbook** — **APPROVED 2026-12-25 (decision recorded; not a verification; no gate passed)**

@@ -7,7 +7,7 @@ import {
   MY_SCHEDULE_ROUTES,
   myScheduleResponseSchema,
 } from '@iok/contracts';
-import { KeyRound, MessageSquareWarning, Table2 } from 'lucide-react';
+import { History, KeyRound, MessageSquareWarning, Table2 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
@@ -35,7 +35,8 @@ export const LINK_BUTTON =
  * My Attendance (FRONTEND-AND-UX §3): today by default, or any day (`?date=`). Reads only the
  * caller's own day (`GET /me/attendance/day`, SELF `attendance.read`) and, when the caller can
  * read their schedule, their published duties (`GET /me/schedule`). The web never captures
- * attendance (kiosk only). There is no request history here until its read API exists (G3, A1).
+ * attendance (kiosk only). The caller's own correction requests, with withdrawal of those still
+ * waiting for review, are on `/my-attendance/requests` (`GET /me/attendance/correction-requests`).
  */
 export function MyAttendance() {
   const router = useRouter();
@@ -110,6 +111,10 @@ export function MyAttendance() {
             <Table2 aria-hidden className="size-4" />
             My timesheet
           </Link>
+          <Link href="/my-attendance/requests" className={LINK_BUTTON}>
+            <History aria-hidden className="size-4" />
+            My requests
+          </Link>
           <Link href="/my-attendance/pin" className={LINK_BUTTON}>
             <KeyRound aria-hidden className="size-4" />
             Kiosk PIN
@@ -149,7 +154,10 @@ export function MyAttendance() {
       {submitted ? (
         <Alert tone="success" title="Your request was sent">
           Sent {formatDateTime(submitted.submittedAt)} for {formatLongDate(submitted.localDate)}. A
-          reviewer will decide it; your attendance does not change until then.
+          reviewer will decide it; your attendance does not change until then.{' '}
+          <Link href="/my-attendance/requests" className="font-medium underline">
+            See your requests
+          </Link>
         </Alert>
       ) : null}
       {day.error && !day.loading ? (

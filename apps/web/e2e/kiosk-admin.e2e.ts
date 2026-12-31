@@ -342,7 +342,13 @@ test('location networks: saved as the server normalizes them; mistakes are expla
   await page.getByLabel('Work location').selectOption({ label: w.location.name });
   await expect(page).toHaveURL(new RegExp(`workLocationId=${w.location.id}`));
   const field = page.getByLabel('IP addresses or networks');
-  await expect(page.getByText(/None registered/)).toBeVisible();
+  // C2: with no networks the API compares nothing, so nothing is flagged (never "every action").
+  await expect(
+    page.getByText(
+      /None registered: kiosk networks at this location are not checked, so no action is flagged/,
+    ),
+  ).toBeVisible();
+  await expect(page.getByText(/every kiosk action at this location is flagged/)).toHaveCount(0);
   await field.fill('office wifi');
   await page.getByRole('button', { name: 'Save networks' }).click();
   await expect(page.getByText('"office wifi" is not an IP address')).toBeVisible();
@@ -354,6 +360,11 @@ test('location networks: saved as the server normalizes them; mistakes are expla
   await page.getByRole('button', { name: 'Save networks' }).click();
   await expect(page.getByText('Networks saved')).toBeVisible();
   await expect(field).toHaveValue('192.0.2.0/24\n198.51.100.0/24');
+  await expect(
+    page.getByText(
+      '2 registered. Kiosk actions from any other network are recorded and flagged for review.',
+    ),
+  ).toBeVisible();
 });
 
 test('the employee ID is shown read-only; issue a PIN: shown once, never stored, never readable again', async ({

@@ -199,6 +199,100 @@ test('create a policy and a prospective revision; the next revision must start l
   ]);
 });
 
+test('settings that are recorded but not enforced are read-only and kept in a new revision', async ({
+  page,
+}) => {
+  // C2 (Phase 1-4 closure): approval required, exceptions that block approval and employee
+  // correction requests are stored with each revision, but nothing reads them. The editor
+  // shows them read-only, says so, and a new revision keeps the stored values unchanged.
+  const stored = {
+    required: true,
+    blockingExceptionTypes: ['MISSING_CLOCK_OUT'],
+    employeeRequestsEnabled: true,
+  };
+  const policy = await call<{ id: string; name: string }>(
+    w.manager,
+    'POST',
+    '/attendance/policies',
+    {
+      name: `C2 Synthetic recorded settings ${tag()}`,
+      reason: 'Synthetic policy for the recorded-not-enforced check',
+      revision: {
+        mode: 'TIMED',
+        effectiveFrom: tomorrow,
+        rules: {
+          rounding: 'NONE',
+          approval: {
+            required: stored.required,
+            blockingExceptionTypes: stored.blockingExceptionTypes,
+          },
+          corrections: { employeeRequestsEnabled: stored.employeeRequestsEnabled },
+          recordingMethods: ['MANUAL'],
+          kioskActions: [],
+          timed: {
+            graceLateMinutes: null,
+            graceEarlyDepartureMinutes: null,
+            earlyArrival: 'UNSCHEDULED',
+            unscheduledTimed: 'FLAG',
+          },
+          breaks: { kioskBreaksEnabled: false, classification: 'UNPAID' },
+          session: { maxSessionMinutes: 960, longSessionMinutes: null, requiredBreaks: [] },
+        },
+      },
+    },
+    { key: true },
+  );
+
+  await as(page, w.manager);
+  await page.goto(`/attendance/policies/${policy.id}`);
+  // The summary marks each of the three as not enforced.
+  await page.getByText('Rules of revision 1', { exact: true }).click();
+  await expect(page.getByText('Required (recorded, not enforced)')).toBeVisible();
+  await expect(page.getByText('Allowed (recorded, not enforced)')).toBeVisible();
+
+  await page.getByRole('link', { name: 'New revision' }).click();
+  await expect(page.getByRole('heading', { name: `New revision: ${policy.name}` })).toBeVisible();
+  const section = page.getByRole('group', { name: /Approval and corrections/ });
+  await expect(section.getByText('Recorded, not enforced').first()).toBeVisible();
+  const required = section.getByLabel('Approval required');
+  const requests = section.getByLabel('Employees may request corrections');
+  await expect(required).toBeDisabled();
+  await expect(required).toBeChecked();
+  await expect(requests).toBeDisabled();
+  await expect(requests).toBeChecked();
+  const blocking = section.getByRole('group', { name: 'Exceptions that block approval' });
+  const boxes = blocking.getByRole('checkbox');
+  const count = await boxes.count();
+  expect(count).toBeGreaterThan(1);
+  for (let i = 0; i < count; i += 1) await expect(boxes.nth(i)).toBeDisabled();
+  await expect(blocking.getByRole('checkbox', { checked: true })).toHaveCount(1);
+
+  await page.getByLabel('Takes effect on').fill(addDays(today, 3));
+  await page.getByLabel('Late-start grace (minutes)').fill('3');
+  await page
+    .getByLabel('Reason for this change')
+    .fill('Synthetic grace; recorded settings unchanged');
+  await page.getByRole('button', { name: 'Save revision' }).click();
+  await expect(page.getByText(/^Revision saved\./)).toBeVisible();
+  const revisions = await db().query<{
+    revision: number;
+    approval: unknown;
+    corrections: unknown;
+  }>(
+    `SELECT revision, rules->'approval' AS approval, rules->'corrections' AS corrections
+       FROM attendance_policy_revisions WHERE policy_id = $1 ORDER BY revision`,
+    [policy.id],
+  );
+  expect(revisions.rows).toHaveLength(2);
+  for (const row of revisions.rows) {
+    expect(row.approval).toEqual({
+      required: stored.required,
+      blockingExceptionTypes: stored.blockingExceptionTypes,
+    });
+    expect(row.corrections).toEqual({ employeeRequestsEnabled: stored.employeeRequestsEnabled });
+  }
+});
+
 test('bind and replace a binding (prospective, one per target)', async ({ page }) => {
   await as(page, w.manager);
   await page.goto(`/attendance/policies/${created.id}`);

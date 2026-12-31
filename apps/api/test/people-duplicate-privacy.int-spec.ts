@@ -54,10 +54,16 @@ describe('duplicate detection: hidden candidates (PostgreSQL)', () => {
       .set('x-csrf-token', actor.session.csrfToken);
     return body === undefined ? req : req.send(body);
   };
+  /**
+   * A distinctive letters-only marker (names refuse digits). FU-1: the marker used to keep only
+   * the a-f characters of a UUID, so it was often shorter than 8 letters and could even be empty,
+   * letting two runs' markers collide. Now every one of 12 random hex digits (48 bits; the UUID's
+   * fixed version nibble is the 13th) maps to one of the letters a-p, so it is always 12 letters.
+   */
   const letters = () =>
-    randomUUID()
-      .replace(/[^a-f]/g, '')
-      .slice(0, 8);
+    [...randomUUID().replace(/-/g, '').slice(0, 12)]
+      .map((digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)))
+      .join('');
 
   /** A protected Person with distinctive values that must never leak. */
   async function hiddenPerson(category: 'KNOWN_MINOR' | 'UNKNOWN', family: string) {
