@@ -1,6 +1,6 @@
 # Imam PRESENCE attendance: urgent cross-phase exception
 
-Status: **draft decision record**. Owner instruction of 2027-01-01. Nothing here activates PRESENCE in production. Activation and deployment need separate Owner authorization (§5).
+Status: **decisions approved 2027-01-01; Stage 1 (automatic TIMED coverage) implemented on `feature/imam-presence-coverage`, not merged**. Owner instruction of 2027-01-01. Nothing here activates PRESENCE in production. Activation and deployment need separate Owner authorization (§5).
 
 ## 1. Requirements (Owner, 2027-01-01)
 
@@ -21,52 +21,64 @@ Status: **draft decision record**. Owner instruction of 2027-01-01. Nothing here
   - The documented default shown in the UI is now 30/10 (`ATTENDANCE_POLICY_DOCUMENTED_DEFAULTS`).
   - The API never applies a default: the Owner enters 30/10 in the PRESENCE policy.
 
-## 3. What is new: the TIMED coverage rule (awaiting Owner decisions)
+## 3. TIMED coverage (decisions approved 2027-01-01; Stage 1 implemented)
 
-A pure function decides whether a published PRESENCE occurrence is covered by one of the Person's TIMED sessions. It is used in four places:
+The Owner approved option A for D1–D6 on 2027-01-01, together with D7–D10 below. Coverage is a pure evaluation (`apps/api/src/attendance-presence/presence-coverage.ts`). It is computed on read and in the missed-confirmation job and never stored. No migration, worker, queue or Redis is added.
 
-1. the missed-confirmation job, which does not raise "presence not confirmed" for a covered occurrence;
-2. derivation after a correction, void or recalculation, which re-raises the prompt when coverage is removed;
-3. the kiosk choice list, which shows a covered duty as covered;
-4. the day view and timesheet, which show "covered by timed session", computed on read.
+It is used in four places:
 
-It creates no events, confirmations, sessions or hours (R4). This amends ARCHITECTURE §6 and FUTURE-ROADMAP 4.2, which said a TIMED session never satisfies presence. A presence _confirmation_ still never touches `timed_sessions`; only the _evaluation_ reads them.
+1. the missed-confirmation job (`presence-not-confirmed.job.ts`), which does not raise `PRESENCE_NOT_CONFIRMED` for a covered occurrence;
+2. derivation (`deriveAndStore`), which re-raises the prompt when a correction, void or unresolved session removes coverage (`presence-prompts.ts`);
+3. the kiosk choice list (`presenceChoices[].alreadyCovered`), which shows "Already covered by your clock-in. No need to confirm.";
+4. the attendance day view (`presenceCoverage[]`), where the admin timeline distinguishes "Confirmed at kiosk" from "Covered by timed session (clocked in HH:MM, out HH:MM)", with the covering session as the reference.
 
-**Decisions needed before it is built** (recommendations in brackets; see the Owner's assessment for detail):
+Coverage creates no events, confirmations, sessions or hours, and it leaves derivation results and their hashes unchanged (D7). A presence _confirmation_ still never touches `timed_sessions`; only the _evaluation_ reads them. This amends ARCHITECTURE §6 and FUTURE-ROADMAP 4.2.
 
-| #   | Question                                                                         | Recommendation                                                                                             |
-| --- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| 1   | What "covers the scheduled Salah time" means, and whether an open session counts | In progress at the scheduled start instant; open sessions count, re-checked at clock-out and on correction |
-| 2   | Does a session on break cover it?                                                | No                                                                                                         |
-| 3   | Same location, and what happens if a location is unknown                         | Clock-in kiosk device location equals the occurrence location; unknown means not covered                   |
-| 4   | Kiosk display of a covered duty                                                  | Show it as covered; confirming is still allowed and counted once                                           |
-| 5   | Missed presence: blocking or not                                                 | Non-blocking (REVIEW)                                                                                      |
-| 6   | Prompts raised before coverage appears                                           | Reviewer dismisses them (migration-free), or approve M1                                                    |
-| 7   | Dual-role Imams                                                                  | Two assignments (no migration), or approve M3                                                              |
-| 8   | Imam-only Persons lose kiosk clock-in on PRESENCE                                | Confirm that this is intended                                                                              |
-| 9   | Pay                                                                              | Attendance record only; pay stays in Phase 6                                                               |
-| 10  | Who dismisses or approves Imam presence exceptions                               | Owner to name the role                                                                                     |
+### 3.1 Rules as implemented
 
-**Optional migrations** (each needs separate design and rehearsal approval; none is in the minimum release):
+A TIMED session of the same Person covers a published PRESENCE occurrence with scheduled start _t_ and duty location _L_ only if all of these hold:
 
-- **M1:** a closing reason so that coverage closes stale prompts.
-- **M2:** stored coverage counts.
-- **M3:** a per-duty mode within one assignment.
-- **M4:** a location on timed sessions.
+- **D1, interval (inclusive).** The session's clock-in is at or before _t_, and:
+  - **CLOSED:** the clock-out is at or after _t_.
+  - **OPEN (provisional):** _t_ is at or before now and at or before the session horizon (clock-in plus the maximum session length). It is shown as provisional until the session closes.
+  - **UNRESOLVED (missing clock-out):** _t_ is at or before the session's **last recorded evidence**, meaning the latest of the clock-in and any break start or end, and at or before the horizon. The horizon is only a maximum, not evidence that the Person was there. So an unresolved session covers duties up to its last recorded action and never covers later ones. When the missing-clock-out job marks a session UNRESOLVED, the recompute it requests re-evaluates the Person's prompts, and later Salah duties get a prompt. A later clock-out or correction closes the session and restores coverage. Any prompt already raised stays OPEN for a reviewer to dismiss (D6).
+  - **VOID:** never covers.
+- **D2, breaks.** The session is not on a recorded break at _t_ (break start ≤ _t_ ≤ break end, inclusive; an open break runs on).
+- **D3, location.** _L_ is set, and the kiosk device that recorded the session's clock-in has location _L_. An unknown duty location, a manual clock-in (no device) or another location means not covered.
+- Coverage is evaluated against the duty's scheduled start, not against the window. A covered duty is never "confirmed": confirming it anyway is allowed and counted once (the one-live-confirmation index is unchanged).
 
-## 4. Test scenarios (synthetic Persons only)
+**D3 relocation rule (no migration).** `PATCH /attendance/kiosks/:id`, the route the web Edit dialog uses, refuses to change a kiosk's work location once any attendance event was recorded on it: `409 CONFLICT`, "This kiosk has recorded attendance, so its work location cannot be changed. To move it, register a new kiosk at the new location and revoke this one." The check runs under the device row lock. An unused kiosk can still be moved, and the Edit dialog explains the rule. So history is never reinterpreted through a changed device location. A device relocated _before_ this release cannot be detected from data: check the `attendance.kiosk.updated` audit entries before activation (§5).
 
-- **Imam-only Person (PRESENCE):** confirmations at −30 min (inside), +10 min (inside), −31 min and +11 min (flagged outside); an unscheduled confirmation (flagged); a missed occurrence (prompt after the window closes).
-- **Teacher (TIMED only):** unchanged behaviour; no presence prompts.
-- **Mixed Person (teacher TIMED assignment + Imam PRESENCE assignment):**
-  - clocked in at the Salah location across the Salah start: covered, no prompt, no extra hours, the session stays open;
-  - clocked in at another location: not covered, prompt;
-  - on break at the start: not covered (decision 2);
-  - clock-in corrected to after the start: coverage removed, prompt re-raised;
-  - session voided: prompt re-raised;
-  - confirms while covered: one live confirmation, counted once, session unchanged.
-- **Window edit:** the Owner changes 30/10 to 20/15 effective from a future date. Confirmations before that date keep 30/10 and their original status; later ones use 20/15. The change is audited.
-- **DST days** (Toronto, March and November) for windows and coverage instants.
+**Timetable location.** The Timetables review dialog has "Work location for new slots". It applies only to slots created in that save; existing slots are not reinterpreted. Salah slots created earlier without a location are never auto-covered until a schedule change gives them one.
+
+**D5, windows.** Out-of-window confirmations are recorded and flagged, not refused. The window (initially 30 before and 10 after) is edited in Attendance → Policies. Each occurrence is judged under the policy revision in force for it.
+
+**D6, prompts (migration-free).** Coverage never closes a prompt automatically. Reviewers dismiss obsolete prompts. When coverage is later removed from a duty whose prompt was already resolved or dismissed, a new prompt is raised with the chained key `<base>:R:<previous id>`, because the original dedupe key stays reserved (AI9). The details carry `cause: TIMED_COVERAGE_REMOVED`. Re-raising happens only for occurrences past the job watermark and after the window has closed, when no live confirmation exists and the Person's timed evidence spans the duty. So Imam-only Persons are unaffected.
+
+**D7–D9.** Coverage adds no hours (see D7 above). D8 and D9 make it an attendance record only; pay stays in Phase 6.
+
+**D10, reviewers.** No code change was needed. `PRESENCE_NOT_CONFIRMED` is owned by the Imam assignment's program. A custom role granted at PROGRAM scope for the masjid program, with `workforce.read`, `attendance.read` and `attendance.manage`, lets the masjid program manager see the prompt and resolve or dismiss it. Owner/Admin (ORGANIZATION scope) keep oversight. Self-review is refused. A manager of another program gets the generic 404. In the day view, the program manager receives the CLIPPED form, in which the covering session's times are withheld.
+
+## 4. Test matrix (synthetic Persons only; run locally)
+
+Unit (`presence-coverage.spec.ts`): inclusive bounds; open and provisional sessions; an unresolved session limited to its last evidence; void; breaks; same, other and unknown locations; multiple sessions; coverage removal since a prompt closed; a DST day.
+
+Integration (`test/attendance-presence-coverage.int-spec.ts`):
+
+| Scenario                                                                                                                                     | Decision    |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| Mixed Person clocked in at the Salah location: covered and provisional while open, no prompt, session open; same hours as a control Person   | D1, D7      |
+| Clock-out exactly at the Salah start covers (inclusive)                                                                                      | D1          |
+| Window 30/10 revised to 20/15 from a future date; each occurrence judged under its own revision                                              | D5          |
+| On break at the start; clocked in at another location; manual clock-in; duty without a location: none covers                                 | D2, D3      |
+| Missing clock-out: an earlier duty stays covered, a later one is prompted; a manual clock-out restores coverage and the prompt stays OPEN    | D1, D6      |
+| Clock-in corrected after the start: prompt raised; corrected back: covered; dismissed by the masjid manager; removed again: chained re-raise | D1, D6, D10 |
+| Voided clock-in: prompt raised                                                                                                               | D1          |
+| Confirming while covered: one live confirmation, counted once, session unchanged                                                             | D4          |
+| Masjid manager sees CLIPPED coverage and dismisses; school manager gets 404                                                                  | D10         |
+| Kiosk relocation refused after use (409 with the message); same location allowed; unused kiosk movable                                       | D3          |
+
+The full API integration suite (142 files, including every existing attendance, kiosk and scheduling suite) was rerun locally for regressions. Browser end-to-end tests for the coverage display, the kiosk indicator and the timetable location are not yet written.
 
 ## 5. Activation runbook (each step needs Owner authorization; none performed)
 
@@ -76,15 +88,22 @@ It creates no events, confirmations, sessions or hours (R4). This amends ARCHITE
    - The missed-confirmation job is already running and acts as soon as a PRESENCE binding takes effect. Timetables must be published before then.
 4. Enable the Presence action on the kiosk devices that serve the prayer locations.
 5. Enter and publish the Salah timetables (series, location, holders).
-6. For mixed Persons, create STANDING overlap authorizations between the TIMED duty and the Salah duty. Otherwise publication refuses the overlap.
-7. Run an acceptance test on a kiosk tablet with a synthetic Person: confirm, miss, cover, correct.
-8. Monitor the first week: prompts raised, prompts dismissed, coverage shown. Adjust the window in the policy UI if needed (effective-dated).
+6. Check the `attendance.kiosk.updated` audit history of every kiosk for earlier work-location changes, because coverage uses the clock-in device's current location. A moved kiosk must be replaced by a new registration before activation.
+7. For mixed Persons, create STANDING overlap authorizations between the TIMED duty and the Salah duty. Otherwise publication refuses the overlap.
+8. Run an acceptance test on a kiosk tablet with a synthetic Person: confirm, miss, cover, correct.
+9. Monitor the first week: prompts raised, prompts dismissed, coverage shown. Adjust the window in the policy UI if needed (effective-dated).
+
+Limitations of Stage 1:
+
+- The API and web must be deployed together, because `alreadyCovered` is a required field in the strict kiosk contract. Kiosk tablets must reload after the deploy.
+- Timesheet and period views do not show coverage yet (day view only).
+- The day view computes coverage on each read, which adds a few bounded queries.
 
 Rollback: end the PRESENCE binding (effective-dated) and disable the kiosk Presence action. Recorded confirmations stay in the history.
 
 ## 6. Contradictions this exception resolves (recorded for the Owner)
 
 - **P4-D11, ARCHITECTURE §6 and the provisioning worksheet §2.4:** the window after the start changes from 60 to 10 minutes (amended here).
-- **ARCHITECTURE §6 and FUTURE-ROADMAP 4.2:** previously, TIMED never satisfied presence. Once decisions 1–4 are made, a covering TIMED session satisfies it at the same location.
+- **ARCHITECTURE §6 and FUTURE-ROADMAP 4.2:** previously, TIMED never satisfied presence. Now (D1–D3, approved 2027-01-01), a covering TIMED session at the same location satisfies it, by evaluation only.
 - **Provisioning worksheet §11.4:** Imams were set up as TIMED under the organization default. PRESENCE must instead be bound at POSITION or ASSIGNMENT.
 - **FUTURE-ROADMAP:** PRESENCE activation after Phase 4 closure is superseded by this exception.
