@@ -34,12 +34,15 @@ const ms = (iso: string) => new Date(iso).getTime();
 export function AttendanceTimeline({
   sessions,
   presence,
+  coverage = [],
   expected,
   expectedAvailable,
   nowMs,
 }: {
   sessions: AttendanceDayView['sessions'];
   presence: AttendanceDayView['presence'];
+  /** Imam PRESENCE exception: duties covered by a timed session (computed by the API). */
+  coverage?: AttendanceDayView['presenceCoverage'];
   expected: readonly ExpectedItem[];
   /** False: expected duties could not be loaded for this reader (shown as such, not as none). */
   expectedAvailable: boolean;
@@ -55,6 +58,9 @@ export function AttendanceTimeline({
   const sortedExpected = [...expected].sort((a, b) => a.startAt.localeCompare(b.startAt));
   const sortedSessions = [...sessions].sort((a, b) => a.startAt.localeCompare(b.startAt));
   const sortedPresence = [...presence].sort((a, b) => a.confirmedAt.localeCompare(b.confirmedAt));
+  const sortedCoverage = [...coverage].sort((a, b) =>
+    a.scheduledStartAt.localeCompare(b.scheduledStartAt),
+  );
 
   return (
     <div className="space-y-4">
@@ -188,20 +194,34 @@ export function AttendanceTimeline({
           )}
         </LaneList>
         <LaneList title="Presence">
-          {sortedPresence.length === 0 ? (
+          {sortedPresence.length === 0 && sortedCoverage.length === 0 ? (
             <li className="text-ink-muted">No presence confirmations.</li>
-          ) : (
-            sortedPresence.map((c) => (
-              <li key={`${c.confirmedAt}-${c.occurrenceId ?? 'none'}`}>
-                <span className="font-medium text-ink">{formatTime(c.confirmedAt)}</span>{' '}
-                <span className="text-ink-muted">
-                  {c.status === 'CONFIRMED'
-                    ? 'Confirmed'
-                    : `Flagged${c.flagReason ? `: ${PRESENCE_FLAG_REASON[c.flagReason]}` : ''}`}
-                </span>
-              </li>
-            ))
-          )}
+          ) : null}
+          {sortedPresence.map((c) => (
+            <li key={`${c.confirmedAt}-${c.occurrenceId ?? 'none'}`}>
+              <span className="font-medium text-ink">{formatTime(c.confirmedAt)}</span>{' '}
+              <span className="text-ink-muted">
+                {c.status === 'CONFIRMED'
+                  ? 'Confirmed at kiosk'
+                  : `Flagged${c.flagReason ? `: ${PRESENCE_FLAG_REASON[c.flagReason]}` : ''}`}
+              </span>
+            </li>
+          ))}
+          {sortedCoverage.map((c) => (
+            <li key={`covered-${c.occurrenceId}`} data-testid="presence-coverage">
+              <span className="font-medium text-ink">{formatTime(c.scheduledStartAt)}</span>{' '}
+              <span className="text-ink-muted">
+                Covered by timed session
+                {c.session
+                  ? ` (clocked in ${formatTime(c.session.startAt)}${
+                      c.session.endAt ? `, out ${formatTime(c.session.endAt)}` : ''
+                    })`
+                  : ''}
+                {c.provisional ? '. Provisional until the session is closed' : ''}
+                {c.directlyConfirmed ? '. Also confirmed at kiosk, counted once' : ''}
+              </span>
+            </li>
+          ))}
         </LaneList>
       </div>
     </div>
