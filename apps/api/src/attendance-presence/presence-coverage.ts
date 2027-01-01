@@ -1,0 +1,260 @@
+import type { Prisma } from '../generated/prisma/client.js';
+
+type Reader = Prisma.TransactionClient;
+
+/**
+ * Imam PRESENCE exception, Stage 1 (Owner decisions D1–D3, D6, D7 of 2027-01-01;
+ * docs/phase-4/IMAM-PRESENCE-EXCEPTION.md §3): automatic coverage of a scheduled PRESENCE duty
+ * by one of the Person's own TIMED sessions.
+ *
+ * Coverage is **computed, never stored**: no event, confirmation, session, allocation or hour is
+ * written, and the TIMED derivation (its results and hashes) never reads it. It is used by the
+ * missed-confirmation job (a covered duty raises no prompt), the derivation (a prompt is raised
+ * when coverage that suppressed it is removed), the day view (a separate `presenceCoverage`
+ * list) and the kiosk choice list (an "Already covered" indicator).
+ *
+ * The rule (D1 option A, D2 option A, D3 option A), for the duty's scheduled start instant `t`
+ * (the anchor: the Person's earliest eligible segment start, the instant the window is measured
+ * from) and its published work location `L`:
+ * - the session is not VOID (a voided session never covers);
+ * - `L` is known and equals the work location of the kiosk device that recorded the session's
+ *   clock-in (a manual entry has no device, so its location is unknown and it never covers);
+ * - clock-in ≤ `t`, and `t` is inside the session's evidence, inclusive at both ends:
+ *   - CLOSED: `t` ≤ clock-out;
+ *   - OPEN (provisional): `t` ≤ the evaluation instant and `t` ≤ the recorded horizon;
+ *   - UNRESOLVED (missing clock-out): `t` ≤ the session's **last recorded evidence** — the latest
+ *     of its clock-in and its breaks' recorded starts and ends — so a forgotten clock-out never
+ *     covers later duties; the session's horizon is a maximum, not evidence of presence;
+ * - the Person is not on a recorded break at `t` (break start ≤ `t` ≤ break end, inclusive;
+ *   an open break has no end), so a Person on break confirms separately (D2).
+ * Coverage by an OPEN or UNRESOLVED session is **provisional**: it is re-evaluated when the
+ * session is closed, corrected, voided or resolved.
+ */
+
+export interface CoverageBreak {
+  readonly start: number;
+  readonly end: number | null;
+}
+
+export interface CoverageSession {
+  readonly id: string;
+  readonly status: 'OPEN' | 'CLOSED' | 'UNRESOLVED' | 'VOID';
+  readonly start: number;
+  readonly end: number | null;
+  readonly horizon: number;
+  /** The work location of the kiosk device that recorded the clock-in; null when unknown. */
+  readonly startLocationId: string | null;
+  readonly breaks: readonly CoverageBreak[];
+  /** When the row was written (a RECONSTRUCTED replacement is a new row). */
+  readonly createdAt: number;
+  /** When it became VOID (null while live). */
+  readonly voidedAt: number | null;
+  /** When it became UNRESOLVED (the detection marker's instant; null otherwise). */
+  readonly unresolvedAt: number | null;
+}
+
+/** What a duty needs from its responsibility: the anchor instant and the duty's location. */
+export interface CoverageDuty {
+  readonly occurrenceId: string;
+  readonly anchorStart: Date;
+  readonly context: { readonly workLocationId: string | null };
+}
+
+export interface PresenceCoverage {
+  readonly occurrenceId: string;
+  readonly sessionId: string;
+  readonly sessionStatus: 'OPEN' | 'CLOSED' | 'UNRESOLVED';
+  readonly sessionStart: number;
+  readonly sessionEnd: number | null;
+  /** The duty's (and the clock-in kiosk's) work location. */
+  readonly workLocationId: string;
+  /** Covered by an OPEN or UNRESOLVED session: re-evaluated when it is closed or resolved. */
+  readonly provisional: boolean;
+}
+
+/**
+ * The latest recorded evidence of a session with no clock-out: its clock-in and its breaks'
+ * recorded starts and ends. The horizon is a maximum length, never evidence.
+ */
+export function lastRecordedEvidence(s: Pick<CoverageSession, 'start' | 'breaks'>): number {
+  let last = s.start;
+  for (const b of s.breaks) {
+    last = Math.max(last, b.start, b.end ?? b.start);
+  }
+  return last;
+}
+
+/** On a recorded break at `t`: break start ≤ `t` ≤ break end, inclusive; open: no end. */
+export function onBreakAt(s: Pick<CoverageSession, 'breaks'>, t: number): boolean {
+  return s.breaks.some((b) => b.start <= t && (b.end === null || t <= b.end));
+}
+
+/**
+ * Whether the session `s`, in the state `status`, covers the instant `t` at location `location`
+ * when evaluated at `now`. Pure.
+ */
+export function sessionCovers(
+  s: CoverageSession,
+  status: CoverageSession['status'],
+  t: number,
+  location: string | null,
+  now: number,
+): boolean {
+  if (status === 'VOID') return false;
+  if (location === null || s.startLocationId === null || s.startLocationId !== location) {
+    return false;
+  }
+  if (s.start > t) return false;
+  switch (status) {
+    case 'CLOSED':
+      if (s.end === null || t > s.end) return false;
+      break;
+    case 'OPEN':
+      if (t > now || t > s.horizon) return false;
+      break;
+    case 'UNRESOLVED':
+      if (t > s.horizon || t > lastRecordedEvidence(s)) return false;
+      break;
+  }
+  return !onBreakAt(s, t);
+}
+
+/**
+ * The live session covering `duty` at `now`, or null (D1–D3). Sessions never overlap (the
+ * capture and correction guards), so at most one covers; the earliest is returned if the data
+ * ever held two.
+ */
+export function coverageOf(
+  duty: CoverageDuty,
+  sessions: readonly CoverageSession[],
+  now: Date,
+): PresenceCoverage | null {
+  const t = duty.anchorStart.getTime();
+  const location = duty.context.workLocationId;
+  const found = [...sessions]
+    .sort((a, b) => a.start - b.start || a.id.localeCompare(b.id))
+    .find((s) => sessionCovers(s, s.status, t, location, now.getTime()));
+  if (!found || found.status === 'VOID' || location === null) return null;
+  return {
+    occurrenceId: duty.occurrenceId,
+    sessionId: found.id,
+    sessionStatus: found.status,
+    sessionStart: found.start,
+    sessionEnd: found.end,
+    workLocationId: location,
+    provisional: found.status !== 'CLOSED',
+  };
+}
+
+/**
+ * D6 (re-raise after a reviewer closed the prompt): whether some session covered `duty` when the
+ * prompt was closed at `closedAt` and has since lost that coverage — it was voided (a correction
+ * replaces a session by voiding it) or became UNRESOLVED after `closedAt`. The session is judged
+ * with the state it had then: live, and OPEN (provisional) if it became UNRESOLVED later. A
+ * session written after `closedAt` was not the reviewer's evidence and is never considered.
+ */
+export function coverageRemovedSince(
+  duty: CoverageDuty,
+  sessions: readonly CoverageSession[],
+  closedAt: Date,
+): boolean {
+  const t = duty.anchorStart.getTime();
+  const location = duty.context.workLocationId;
+  const c = closedAt.getTime();
+  return sessions.some((s) => {
+    if (s.createdAt > c) return false;
+    if (s.voidedAt !== null && s.voidedAt > c) {
+      const then = s.end !== null ? 'CLOSED' : s.unresolvedAt !== null && s.unresolvedAt <= c ? 'UNRESOLVED' : 'OPEN';
+      return sessionCovers(s, then, t, location, c);
+    }
+    if (s.status === 'UNRESOLVED' && s.unresolvedAt !== null && s.unresolvedAt > c) {
+      return sessionCovers(s, 'OPEN', t, location, c);
+    }
+    return false;
+  });
+}
+
+/**
+ * The Person's sessions whose recorded extent (clock-in to clock-out, or to the horizon while
+ * there is none) contains any of `instants`, with the clock-in kiosk's work location and the
+ * recorded breaks. One indexed statement (`timed_sessions_person_idx`). VOID sessions are
+ * included only with `includeVoid` (the D6 re-raise check); `coverageOf` never counts them.
+ */
+export async function loadCoverageSessions(
+  reader: Reader,
+  personId: string,
+  instants: readonly Date[],
+  options: { readonly includeVoid?: boolean } = {},
+): Promise<CoverageSession[]> {
+  if (instants.length === 0) return [];
+  const lo = new Date(Math.min(...instants.map((d) => d.getTime())));
+  const hi = new Date(Math.max(...instants.map((d) => d.getTime())));
+  const rows = await reader.$queryRaw<
+    {
+      id: string;
+      status: CoverageSession['status'];
+      start_at: Date;
+      end_at: Date | null;
+      horizon_at: Date;
+      start_location: string | null;
+      created_at: Date;
+      voided_at: Date | null;
+      unresolved_at: Date | null;
+      breaks: { s: string; e: string | null }[];
+    }[]
+  >`
+    SELECT s.id, s.status::text AS status, s.start_at, s.end_at, s.horizon_at,
+           ds.work_location_id AS start_location, s.created_at, s.voided_at,
+           ue.occurred_at AS unresolved_at,
+           coalesce((SELECT json_agg(json_build_object(
+                       's', to_char(b.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                       'e', to_char(b.end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+                     ORDER BY b.start_at, b.id)
+                     FROM session_breaks b WHERE b.session_id = s.id), '[]'::json) AS breaks
+    FROM timed_sessions s
+    JOIN attendance_events es ON es.id = s.start_event_id
+    LEFT JOIN kiosk_devices ds ON ds.id = es.device_id
+    LEFT JOIN attendance_events ue ON ue.id = s.unresolved_event_id
+    WHERE s.person_id = ${personId}::uuid
+      AND s.start_at <= ${hi}::timestamptz
+      AND coalesce(s.end_at, s.horizon_at) >= ${lo}::timestamptz
+      AND (${options.includeVoid === true} OR s.status <> 'VOID')
+    ORDER BY s.start_at, s.id`;
+  return rows.map((r) => ({
+    id: r.id,
+    status: r.status,
+    start: r.start_at.getTime(),
+    end: r.end_at ? r.end_at.getTime() : null,
+    horizon: r.horizon_at.getTime(),
+    startLocationId: r.start_location,
+    breaks: r.breaks.map((b) => ({
+      start: Date.parse(b.s),
+      end: b.e === null ? null : Date.parse(b.e),
+    })),
+    createdAt: r.created_at.getTime(),
+    voidedAt: r.voided_at ? r.voided_at.getTime() : null,
+    unresolvedAt: r.unresolved_at ? r.unresolved_at.getTime() : null,
+  }));
+}
+
+/** The coverage of each duty (by occurrence) at `now`, loading the sessions once. */
+export async function coverageFor(
+  reader: Reader,
+  personId: string,
+  duties: readonly CoverageDuty[],
+  now: Date,
+): Promise<Map<string, PresenceCoverage>> {
+  const located = duties.filter((d) => d.context.workLocationId !== null);
+  if (located.length === 0) return new Map();
+  const sessions = await loadCoverageSessions(
+    reader,
+    personId,
+    located.map((d) => d.anchorStart),
+  );
+  const out = new Map<string, PresenceCoverage>();
+  for (const d of located) {
+    const c = coverageOf(d, sessions, now);
+    if (c) out.set(d.occurrenceId, c);
+  }
+  return out;
+}

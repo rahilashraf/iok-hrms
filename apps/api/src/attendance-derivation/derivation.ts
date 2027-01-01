@@ -1,4 +1,5 @@
 import { raiseException } from '../attendance/attendance-exceptions.js';
+import { reevaluatePresencePrompts } from '../attendance-presence/presence-prompts.js';
 import { reconcilePresence } from '../attendance-presence/presence-reconciliation.js';
 import { PHYSICAL_VERSION, recomputePhysicalDay } from '../attendance-jobs/physical-day.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -430,6 +431,12 @@ export async function deriveAndStore(
       );
     }
   }
+  // Imam PRESENCE exception, Stage 1 (D1, D6): a missed-confirmation prompt that TIMED coverage
+  // suppressed is raised once that coverage is removed (a correction, void or missing clock-out).
+  // After every result above is stored and read from nothing it wrote: results and hashes are
+  // unchanged (D7).
+  const owned = loaded.presence.filter((r) => loaded.owners.includes(r.localDate));
+  if (owned.length > 0) await reevaluatePresencePrompts(tx, personId, owned, at);
   return { result, owners: inputs.owners };
 }
 
