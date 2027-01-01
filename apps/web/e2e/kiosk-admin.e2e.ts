@@ -522,6 +522,22 @@ test('own PIN refused; every-assignment rule; other-program and age-protected Pe
   }
 });
 
+/**
+ * Whether any stored idempotency response holds `pin`: anywhere in its text (values, keys,
+ * longer strings) or as a number of its own.
+ */
+async function storedResponsesHoldPin(pin: string): Promise<boolean> {
+  const found = await db().query(
+    `SELECT 1 FROM idempotency_keys k
+      WHERE strpos(k.response_body::text, $1) > 0
+         OR EXISTS (SELECT 1 FROM jsonb_path_query(k.response_body, 'strict $.**') v
+                     WHERE v = to_jsonb($2::int))
+      LIMIT 1`,
+    [pin, Number(pin)],
+  );
+  return (found.rowCount ?? 0) > 0;
+}
+
 test('custom PIN: Owner only; typed twice; trivial, mismatched and reason-carrying PINs refused; never shown or stored', async ({
   page,
 }) => {
@@ -539,7 +555,7 @@ test('custom PIN: Owner only; typed twice; trivial, mismatched and reason-carryi
   let pin: string;
   do {
     pin = `0${String(randomInt(1000)).padStart(3, '0')}`;
-  } while (trivialPinReason(pin, p.employeeId));
+  } while (trivialPinReason(pin, p.employeeId) || (await storedResponsesHoldPin(pin)));
   await as(page, w.owner);
   await page.goto(`/attendance/pins/${p.id}`);
   await page.getByRole('button', { name: 'Issue a PIN' }).click();
@@ -591,10 +607,17 @@ test('custom PIN: Owner only; typed twice; trivial, mismatched and reason-carryi
   );
   expect(audit.rows.map((r) => r.details)).toEqual([{ issuance: 'CUSTOM' }]);
   expect(JSON.stringify(audit.rows)).not.toContain(pin);
+  // This request's record holds only the replay marker, never the PIN.
   const keys = await db().query<{ request_hash: Buffer; response_body: unknown }>(
-    'SELECT request_hash, response_body FROM idempotency_keys',
+    'SELECT request_hash, response_body FROM idempotency_keys WHERE scope = $1',
+    [`POST /attendance/identities/${p.id}/pin`],
   );
+  expect(keys.rows).toHaveLength(1);
+  expect(keys.rows.map((r) => r.response_body)).toEqual([{ replay: 'refused' }]);
   expect(JSON.stringify(keys.rows)).not.toContain(pin);
+  // And no stored response anywhere in the table holds it (the PIN was chosen so that it did
+  // not appear there beforehand, so a match now is a leak, not a chance match).
+  expect(await storedResponsesHoldPin(pin)).toBe(false);
 });
 
 test('MFA is required, and a grant revoked mid-session is refused by the API', async ({ page }) => {

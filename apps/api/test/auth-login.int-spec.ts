@@ -1,9 +1,9 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
 import { authSessionResponseSchema, problemDetailsSchema } from '@iok/contracts';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { PasswordHasher } from '../src/auth/password/password-hasher.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
@@ -21,7 +21,12 @@ describe('POST /api/v1/auth/login', () => {
 
   beforeAll(async () => {
     app = await startApp(
-      testConfig({ LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000', LOGIN_RATE_LIMIT_PER_IP: '10000' }),
+      // The lockout threshold is pinned at its default (5): the timing test relies on it.
+      testConfig({
+        LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000',
+        LOGIN_RATE_LIMIT_PER_IP: '10000',
+        LOGIN_LOCKOUT_THRESHOLD: '5',
+      }),
     );
     prisma = app.get(PrismaService);
   });
@@ -183,24 +188,107 @@ describe('POST /api/v1/auth/login', () => {
     });
 
     it('takes comparable time for unknown accounts and wrong passwords', async () => {
-      const active = await createTestUser(app);
+      // SF-2 (docs/phase-1/SF-2-LOGIN-TIMING.md): 15 interleaved samples per path after an
+      // untimed warm-up, so a single runner stall cannot move a median. Each account takes at
+      // most 5 wrong passwords (the lockout threshold), so every sample runs the real
+      // wrong-password path, including the attempt that locks the account.
+      const accounts = [
+        await createTestUser(app),
+        await createTestUser(app),
+        await createTestUser(app),
+      ];
+      const warmUp = await createTestUser(app);
       const time = async (body: object) => {
         const started = performance.now();
-        await login(body);
-        return performance.now() - started;
+        const res = await login(body);
+        const elapsed = performance.now() - started;
+        // A sample that is not the ordinary refusal (e.g. 429) would measure a different path.
+        expect(res.status).toBe(401);
+        expect(res.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+        return elapsed;
       };
       const median = (values: number[]) =>
         values.sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
+
+      await time({ email: `ghost.warm.${randomUUID()}@example.test`, password: WRONG_PASSWORD });
+      await time({ email: warmUp.email, password: WRONG_PASSWORD });
+
       const unknown: number[] = [];
       const wrong: number[] = [];
-      for (let i = 0; i < 5; i++) {
-        unknown.push(await time({ email: `ghost.${i}@example.test`, password: WRONG_PASSWORD }));
-        wrong.push(await time({ email: active.email, password: WRONG_PASSWORD }));
+      for (let i = 0; i < 15; i++) {
+        const sampleUnknown = async () =>
+          unknown.push(
+            await time({
+              email: `ghost.${i}.${randomUUID()}@example.test`,
+              password: WRONG_PASSWORD,
+            }),
+          );
+        const sampleWrong = async () =>
+          wrong.push(
+            await time({ email: accounts[Math.floor(i / 5)]?.email, password: WRONG_PASSWORD }),
+          );
+        // Alternate which path goes first, so neither is systematically measured first.
+        if (i % 2 === 0) {
+          await sampleUnknown();
+          await sampleWrong();
+        } else {
+          await sampleWrong();
+          await sampleUnknown();
+        }
+      }
+      // Every wrong-password sample was claimed and counted (none took the locked path): each
+      // account has exactly 5 failures and the 5th locked it.
+      for (const account of accounts) {
+        const row = await prisma.user.findUniqueOrThrow({ where: { id: account.id } });
+        expect(row.failedLoginCount).toBe(5);
+        expect(row.lockedUntil).not.toBeNull();
       }
       const ratio = median(unknown) / median(wrong);
-      // Both paths run one Argon2 verification; generous bounds absorb CI noise.
+      // Both paths run one Argon2 verification with the same parameters; the wrong-password path
+      // also claims the attempt (one UPDATE), so the ratio sits a little below 1. The bounds are
+      // unchanged.
       expect(ratio).toBeGreaterThan(0.33);
       expect(ratio).toBeLessThan(3);
+    });
+
+    it('runs exactly one Argon2 verification on every failure path', async () => {
+      // SF-2: the deterministic counterpart of the timing test. `verifyDummy` verifies through
+      // `verify`, so one call here is one Argon2 verification whichever path is taken.
+      const hasher = app.get(PasswordHasher);
+      const verify = vi.spyOn(hasher, 'verify');
+      try {
+        const active = await createTestUser(app);
+        const invited = await createTestUser(app, { status: 'INVITED' });
+        const resetRequired = await createTestUser(app, { credentialState: 'RESET_REQUIRED' });
+        const noCredential = await createTestUser(app, { withCredential: false });
+        const locked = await createTestUser(app);
+        for (let i = 0; i < 5; i++) {
+          await login({ email: locked.email, password: WRONG_PASSWORD });
+        }
+        const cases: [string, object][] = [
+          [
+            'unknown account',
+            { email: `ghost.${randomUUID()}@example.test`, password: WRONG_PASSWORD },
+          ],
+          ['wrong password', { email: active.email, password: WRONG_PASSWORD }],
+          ['invited account', { email: invited.email, password: invited.password }],
+          [
+            'password reset required',
+            { email: resetRequired.email, password: resetRequired.password },
+          ],
+          ['no credential', { email: noCredential.email, password: TEST_PASSWORD }],
+          ['locked account', { email: locked.email, password: locked.password }],
+        ];
+        for (const [name, body] of cases) {
+          verify.mockClear();
+          const res = await login(body);
+          expect(res.status, name).toBe(401);
+          expect(verify, name).toHaveBeenCalledTimes(1);
+          await expect(verify.mock.results[0]?.value, name).resolves.toBe(false);
+        }
+      } finally {
+        verify.mockRestore();
+      }
     });
 
     it('audits failures without the attempted email or password', async () => {
