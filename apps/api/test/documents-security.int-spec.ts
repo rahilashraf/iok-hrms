@@ -288,13 +288,34 @@ describe('Batch 2.10 document security (PostgreSQL)', () => {
       // An object no row knows (a database restored to an earlier point).
       const unknownKey = `doc-${randomUUID()}`;
       store.plant(unknownKey, syntheticPdf());
+      // This test's own committed objects, one altered and one deleted outside HRMS, so the
+      // integrity report does not depend on objects left by other tests or other files.
+      const committedObjectOf = async () => {
+        const up = workforceDocumentSchema.parse(
+          (await d.upload(owner, person, meta(), syntheticPdf())).body,
+        );
+        return prisma.documentStorageObject.findFirstOrThrow({
+          where: { version: { id: up.currentVersion.id } },
+        });
+      };
+      const alteredObject = await committedObjectOf();
+      store.tamper(alteredObject.objectKey, Buffer.concat([syntheticPdf(), Buffer.from('x')]));
+      const deletedObject = await committedObjectOf();
+      store.remove(deletedObject.objectKey);
       const report = await service.reconcile({ verify: true });
       expect(report.stalePendingOrphaned).toContain(pending.id);
       expect(report.referencesRecovered).toContain(pending.id);
       expect(report.unknownStoreObjects.map((u) => u.objectKey)).toContain(unknownKey);
       expect(report.orphansAwaitingReview.map((o) => o.id)).toContain(pending.id);
-      // The altered and deleted objects from the previous test are reported.
-      expect(report.integrityProblems.length).toBeGreaterThanOrEqual(2);
+      // The altered and the deleted object are each reported, with their own failure.
+      expect(report.integrityProblems).toContainEqual({
+        storageObjectId: alteredObject.id,
+        failure: 'altered',
+      });
+      expect(report.integrityProblems).toContainEqual({
+        storageObjectId: deletedObject.id,
+        failure: 'not_found',
+      });
       const row = await prisma.documentStorageObject.findUniqueOrThrow({
         where: { id: pending.id },
       });
