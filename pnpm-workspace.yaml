@@ -15,5 +15,14 @@ autoInstallPeers: false
 # pins effect 3.20.0 in @prisma/config; this narrowly overrides that one edge to the patched
 # 3.22.5. The Prisma CLI bundle (prisma/build/cli.js) embeds its own effect 3.20.0, which this
 # does NOT change (recorded residual; see docs/phase-4/BATCH-4.1B-NOTES.md).
+#
+# P1-B1 / SF-1 (Owner authorization, 2027-01-01): GHSA-f763-mv98-7rv9 (high; mysql2 <=3.24.6,
+# patched >=3.25.0). Prisma 7.10.1 (latest 7.x) pins mysql2 3.24.4 in the prisma CLI package.
+# mysql2 is reached only through the CLI's MySQL Studio executor (dynamic import); this project
+# uses PostgreSQL, so it is installed in the api/migrate images but never loaded. This narrowly
+# overrides that one edge to the smallest patched 3.x, 3.25.0 (same major; no Prisma upgrade).
+# Owner: project Owner (dependency-audit policy, P1-B3). Remove when the adopted Prisma version
+# pins mysql2 >=3.25.0 or no longer depends on mysql2 (see docs/phase-1/SF-1-MYSQL2-OVERRIDE.md).
 overrides:
   '@prisma/config>effect': 3.22.5
+  'prisma>mysql2': 3.25.0
