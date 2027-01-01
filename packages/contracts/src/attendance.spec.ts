@@ -98,7 +98,7 @@ describe('attendance policy contracts (Batch 4.1)', () => {
     expect(ATTENDANCE_POLICY_DOCUMENTED_DEFAULTS).toEqual({
       maxSessionMinutes: 960,
       presenceWindowBeforeMinutes: 30,
-      presenceWindowAfterMinutes: 60,
+      presenceWindowAfterMinutes: 10,
     });
     const { session: _session, ...withoutSession } = timedRules;
     expect(create('TIMED', withoutSession).success).toBe(false);
