@@ -3,13 +3,61 @@
 The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on pushes to `main`. Since 2026-12-31 the integration and browser suites are sharded (see "Sharded integration and browser suites" below). The four checks reviewers look for keep their names:
 
 1. **Lint, typecheck, test, migrate, build:** an aggregate job. It passes only if both of these passed:
-   - **Static checks, unit tests, migrations, build:** the shard-plan check, format check, lint, typecheck, unit tests, Prisma validate, migrations against the guarded test database, drift check, the build, and a report-only `pnpm audit --prod --audit-level high`;
+   - **Static checks, unit tests, migrations, build:** the shard-plan check, format check, lint, typecheck, unit tests, Prisma validate, migrations against the guarded test database, drift check, the build, and the blocking production dependency-audit gate (see "Dependency audit gate");
    - **Integration tests (shard 1–4 of 4):** the integration suite, split into four shards, each on its own runner and PostgreSQL service.
 2. **Scheduling performance smoke:** the step "Scheduling performance smoke (dedicated stage)" (`pnpm test:perf:smoke`, `PERF_TIMING_MODE=diagnostic`), on its own PostgreSQL service. It was a step of job 1 until 2026-12-10 (see below).
 3. **Browser tests (Playwright, real API):** an aggregate job that passes only if **Browser tests (shard 1–2 of 2)** all passed.
 4. **Secret scan:** gitleaks over the full history.
 
 All four must pass. A failed, cancelled or skipped shard fails its aggregate. The repository has no branch protection, so no required-check list needs updating; reviewers check that all four named checks passed on the PR head.
+
+## Dependency audit gate
+
+Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 removed the last high advisory. The step **Dependency audit gate (production, blocking)** in the static job runs `scripts/ci/dependency-audit-gate.mjs`. It first runs a self-test against synthetic fixtures, then gates `pnpm audit --prod --json --audit-level low --registry https://registry.npmjs.org/` (the explicit level and registry override any `.npmrc` setting, so a registry setting cannot redirect the audit). The audit is stopped after 5 minutes.
+
+- **Blocks:** any **high** or **critical** advisory in a production dependency, unless a valid exception in `security/dependency-audit-exceptions.json` covers it.
+- **Reports, never discards:** low and moderate advisories are listed in the step log and do not fail the build.
+- **Fails closed:**
+  - `pnpm audit` cannot run, times out, or exits with an unexpected status (for example, the registry is unreachable);
+  - its output is not JSON, is an error object, or is internally inconsistent. For low, moderate, high and critical, the number of advisories listed must equal the registry's metadata count exactly, and the exit status must agree with the list. pnpm's `auditConfig.ignoreGhsas`/`ignoreCves` and its audit level remove advisories from the list without lowering the counts, so a hidden advisory shows up as a mismatch;
+  - `auditConfig`, `ignoreGhsas` or `ignoreCves` appears anywhere in `pnpm-workspace.yaml` (comments included, in any letter case; rename such a comment), or `auditConfig` is in `package.json`'s `pnpm` field (these are checked before the audit runs);
+  - the registry reports muted advisories;
+  - an advisory, or a non-zero metadata count, has an unknown severity;
+  - the register is invalid.
+
+  If the registry is down, the job fails; a rerun after recovery is the remedy.
+
+- **Info:** pnpm never lists info-level advisories (they are below every audit level), so the gate reports only the registry's info count. Info never blocks.
+
+- **Development dependencies** are not gated. A full `pnpm audit` is a reviewer's check. The pre-existing low and moderate development-only `minimatch` advisories are tracked in the Owner's security register.
+
+### Exception register
+
+`security/dependency-audit-exceptions.json` is `{"version": 1, "exceptions": [...]}`. Each exception needs every field below. Unknown, missing or repeated fields (a JSON key given twice), placeholders, or an expired entry fail the gate. Text is normalized before the placeholder check (invisible and space characters and surrounding punctuation removed) and must contain a letter, so `N/A`, `TBD!`, `pending`, `…` or a zero-width space are refused.
+
+| Field              | Meaning                                                                                         |
+| ------------------ | ----------------------------------------------------------------------------------------------- |
+| `advisory`         | The GHSA id                                                                                     |
+| `package`          | The npm package name (lowercase, scoped allowed), exactly as the audit reports it               |
+| `versions`         | Every **installed** affected version it covers, as exact versions (no ranges, no duplicates)    |
+| `severity`         | The advisory's severity; it must match exactly, so a re-rated advisory needs a new approval     |
+| `exposure`         | The production exposure assessment: how, and whether, the vulnerable code is reachable          |
+| `mitigation`       | What limits the risk until it is fixed                                                          |
+| `remediationPlan`  | How and when it will be fixed (for example the upgrade that removes it)                         |
+| `accountableOwner` | The named person accountable for the remediation (a bare role such as `Owner` is refused)       |
+| `ownerApproval`    | `approvedBy`, `date` (YYYY-MM-DD, not in the future) and `reference` (where the Owner approved) |
+| `reviewDate`       | When to review it, between the approval and the expiry; afterwards the gate warns               |
+| `expires`          | The last day it applies (inclusive, UTC); valid for **at most 30 calendar days** from approval  |
+
+**Rules:**
+
+- **Matching is exact.** An exception covers an advisory only if the GHSA id, package and severity all match and every installed affected version is listed. A mismatched exception does not bypass; the gate reports the reason.
+- **Expired means failed.** From the day after `expires`, the gate fails until the entry is removed or re-approved, even if the advisory has gone.
+- **No automatic renewal.** An exception is valid for at most 30 calendar days counting the approval date and the expiry date (approved 2027-01-01, it expires on 2027-01-30 at the latest). An extension therefore needs a new Owner approval, with a new date and reference, in a reviewed pull request.
+- **Quality is reviewed, not counted.** The gate checks that each text field is present and is not a placeholder. Whether the exposure assessment, mitigation and plan are adequate is decided by the Owner's approval and the pull-request review, not by a character count.
+- **Owner approval is a process control.** The gate checks that `ownerApproval` is complete; it cannot prove that the Owner gave it. The `reference` must point to where the Owner approved (for example, the Owner's comment on the pull request that adds the exception), and the pull-request review must check it. A technical control (CODEOWNERS with required review) is a repository-settings decision for the Owner.
+- An exception that matches no current advisory produces a warning so that it can be removed.
+- The register is empty at introduction. The `pnpm-workspace.yaml` overrides (for example SF-1) are remediations, not exceptions: they remove the vulnerable version instead of accepting it.
 
 ## Cost ($0 policy)
 
