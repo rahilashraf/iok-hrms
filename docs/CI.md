@@ -3,13 +3,50 @@
 The workflow is `.github/workflows/ci.yml`. It runs on every pull request and on pushes to `main`. Since 2026-12-31 the integration and browser suites are sharded (see "Sharded integration and browser suites" below). The four checks reviewers look for keep their names:
 
 1. **Lint, typecheck, test, migrate, build:** an aggregate job. It passes only if both of these passed:
-   - **Static checks, unit tests, migrations, build:** the shard-plan check, format check, lint, typecheck, unit tests, Prisma validate, migrations against the guarded test database, drift check, the build, and a report-only `pnpm audit --prod --audit-level high`;
+   - **Static checks, unit tests, migrations, build:** the shard-plan check, format check, lint, typecheck, unit tests, Prisma validate, migrations against the guarded test database, drift check, the build, and the blocking production dependency-audit gate (see "Dependency audit gate");
    - **Integration tests (shard 1–4 of 4):** the integration suite, split into four shards, each on its own runner and PostgreSQL service.
 2. **Scheduling performance smoke:** the step "Scheduling performance smoke (dedicated stage)" (`pnpm test:perf:smoke`, `PERF_TIMING_MODE=diagnostic`), on its own PostgreSQL service. It was a step of job 1 until 2026-12-10 (see below).
 3. **Browser tests (Playwright, real API):** an aggregate job that passes only if **Browser tests (shard 1–2 of 2)** all passed.
 4. **Secret scan:** gitleaks over the full history.
 
 All four must pass. A failed, cancelled or skipped shard fails its aggregate. The repository has no branch protection, so no required-check list needs updating; reviewers check that all four named checks passed on the PR head.
+
+## Dependency audit gate
+
+Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 removed the last high advisory. The step **Dependency audit gate (production, blocking)** in the static job runs `scripts/ci/dependency-audit-gate.mjs`. It first runs a self-test against synthetic fixtures, then gates `pnpm audit --prod --json`.
+
+- **Blocks:** any **high** or **critical** advisory in a production dependency, unless a valid exception in `security/dependency-audit-exceptions.json` covers it.
+- **Reports, never discards:** low and moderate advisories are listed in the step log and do not fail the build.
+- **Fails closed:**
+  - `pnpm audit` cannot run or exits with an unexpected status (for example, the registry is unreachable);
+  - its output is not JSON, is an error object, or is internally inconsistent (advisories, metadata counts and exit status must agree);
+  - an advisory is muted through pnpm configuration instead of the register;
+  - an advisory has an unknown severity;
+  - the register is invalid.
+
+  If the registry is down, the job fails; a rerun after recovery is the remedy.
+
+- **Development dependencies** are not gated. A full `pnpm audit` is a reviewer's check. The pre-existing low and moderate development-only `minimatch` advisories are tracked in the Owner's security register.
+
+### Exception register
+
+`security/dependency-audit-exceptions.json` is `{"version": 1, "exceptions": [...]}`. Each exception needs every field below; unknown or missing fields fail the gate.
+
+| Field           | Meaning                                                                                         |
+| --------------- | ----------------------------------------------------------------------------------------------- |
+| `advisory`      | The GHSA id                                                                                     |
+| `package`       | The package name, exactly as the audit reports it                                               |
+| `versions`      | Every **installed** vulnerable version it covers, as exact versions (no ranges)                 |
+| `severity`      | The highest severity it is approved for; an advisory rated higher is not covered                |
+| `exposure`      | How, and whether, the vulnerable code is reachable in this project                              |
+| `justification` | Why the advisory cannot be fixed now                                                            |
+| `ownerApproval` | `approvedBy`, `date` (YYYY-MM-DD, not in the future) and `reference` (where the Owner approved) |
+| `reviewDate`    | When to review it; after this date the gate warns                                               |
+| `expires`       | The last day it applies (inclusive, UTC); afterwards it no longer bypasses                      |
+
+**Matching is exact.** An exception covers an advisory only if the GHSA id, package and severity all match and every installed vulnerable version is listed. An expired or mismatched exception does not bypass; the gate reports the reason. An exception that matches no current advisory produces a warning so that it can be removed.
+
+**Adding an exception** needs Owner approval recorded in `ownerApproval.reference`, and goes through a reviewed pull request like any other change. The register is empty at introduction. The `pnpm-workspace.yaml` overrides (for example SF-1) are remediations, not exceptions: they remove the vulnerable version instead of accepting it.
 
 ## Cost ($0 policy)
 
