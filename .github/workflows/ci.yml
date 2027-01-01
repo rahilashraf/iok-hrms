@@ -97,9 +97,13 @@ jobs:
       - name: Build (API and web)
         run: pnpm build
 
-      - name: Dependency audit (report only)
-        run: pnpm audit --prod --audit-level high
-        continue-on-error: true
+      # D12 / P1-B3: blocking. High/critical production advisories fail unless covered by a valid,
+      # Owner-approved, unexpired exception in security/dependency-audit-exceptions.json; low and
+      # moderate are reported. Fails closed on any audit or parse error (docs/CI.md).
+      - name: Dependency audit gate (production, blocking)
+        run: |
+          node scripts/ci/dependency-audit-gate.mjs --self-test
+          node scripts/ci/dependency-audit-gate.mjs
 
   integration-shard:
     # The integration suite, split into duration-balanced shards (scripts/ci/test-shards.mjs).
