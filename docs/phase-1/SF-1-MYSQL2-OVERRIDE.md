@@ -7,15 +7,16 @@
 
 ## 1. Advisory
 
-| Field              | Value                                                                           |
-| ------------------ | ------------------------------------------------------------------------------- |
-| Advisory           | GHSA-f763-mv98-7rv9 (severity **high**)                                         |
-| Package            | `mysql2`                                                                        |
-| Vulnerable range   | `<=3.24.6` (from `pnpm audit --json`, `vulnerable_versions`)                    |
-| Patched range      | `>=3.25.0`                                                                      |
-| Installed (before) | `mysql2` 3.24.4, the only copy                                                  |
-| Installed (after)  | `mysql2` 3.25.0, the only copy                                                  |
-| Reported by        | `pnpm audit --prod --audit-level high`, the report-only CI step (docs/CI.md §1) |
+| Field              | Value                                                                                                                                                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Advisory           | GHSA-f763-mv98-7rv9 (severity **high**)                                                                                                                                        |
+| Package            | `mysql2`                                                                                                                                                                       |
+| Weakness           | SQL injection (CWE-89) in `mysql2`'s escaping when the MySQL server runs with the `NO_BACKSLASH_ESCAPES` SQL mode. It needs a MySQL connection, which this project never opens |
+| Vulnerable range   | `<=3.24.6` (from `pnpm audit --json`, `vulnerable_versions`)                                                                                                                   |
+| Patched range      | `>=3.25.0`                                                                                                                                                                     |
+| Installed (before) | `mysql2` 3.24.4, the only copy                                                                                                                                                 |
+| Installed (after)  | `mysql2` 3.25.0, the only copy                                                                                                                                                 |
+| Reported by        | `pnpm audit --prod --audit-level high`, the report-only CI step (docs/CI.md §1)                                                                                                |
 
 ## 2. Dependency path and exposure
 
@@ -39,10 +40,11 @@ mysql2
 ```yaml
 overrides:
   '@prisma/config>effect': 3.22.5
-  'prisma>mysql2': 3.25.0
+  'prisma@7>mysql2@<3.25.0': 3.25.0
 ```
 
-- **Scope.** The selector `prisma>mysql2` applies only where `mysql2` is a direct dependency of `prisma`. Nothing else in the tree depends on `mysql2`.
+- **Scope.** The selector `prisma@7>mysql2@<3.25.0` applies only where `mysql2` below 3.25.0 is a direct dependency of `prisma` 7.x. Both routes to `mysql2` (directly from `@iok/api` and through `@prisma/client`) reach the same single `prisma` instance. Nothing else in the tree depends on `mysql2`, and the exact parent name cannot match any `@prisma/*` package.
+- **Self-limiting.** Because the selector is versioned, it stops applying when Prisma leaves 7.x or pins a patched `mysql2`, so it can never downgrade a later Prisma's newer pin (Prisma 8.0.1 and 8.0.2 pin 3.26.1). pnpm 10.34.9 honours the parent range: the independent review (§6) checked that a `prisma@9>mysql2` selector is inert.
 - **Version.** 3.25.0 is the smallest release that is outside the vulnerable range, and it stays on the same major (3.x) that Prisma pins. Its engine requirement is `node >= 8.0`.
 - **Lockfile effect** (three packages):
   - `mysql2` 3.24.4 → 3.25.0;
@@ -70,7 +72,7 @@ overrides:
 | `pnpm audit --prod` (before, `main`)                       | 1 high: `mysql2` GHSA-f763-mv98-7rv9                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `pnpm audit --prod` (after)                                | **No known vulnerabilities**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `pnpm audit` (all dependencies, before → after)            | 8 → 7. The remaining 7 are pre-existing low/moderate development-only `minimatch` and `@isaacs/nonrecursive-glob-match` advisories, unchanged by this branch and outside SF-1 scope (reported for P1-B3)                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `mysql2/promise` resolves from `prisma`                    | 3.25.0; `createConnection` is exported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `mysql2/promise` resolves from `prisma`                    | 3.25.0; `createPool`, the function the Prisma CLI's MySQL executor calls, and `createConnection` are both exported                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `prisma generate`                                          | Pass (Prisma Client 7.10.1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `prisma validate`                                          | Pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `prisma migrate deploy` (fresh database, guarded)          | Pass; 61 migrations applied                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -80,3 +82,18 @@ overrides:
 | Integration suite (fresh database)                         | 2,071 passed, 1 skipped, 1 failed (2,073). The failure is a 15 s test timeout in `supervision-migration.int-spec.ts` ("the PRIMARY guard migration refuses existing violations…"), which runs the Prisma CLI four times. It is not caused by this change: run alone three times on each side, clean `main` and this branch each timed out once, with similar durations (`main` 14.6/15.0/14.9 s, this branch 13.4/15.0/12.8 s). This sandbox is slower than the CI runner, where the whole file takes about 16 s (`scripts/ci/test-shard-timings.json`). The timeout was not changed. CI is the authoritative full run |
 
 The full required CI workflow runs on the Draft PR's final head.
+
+## 6. Independent review (2027-01-01)
+
+An independent read-only review of the first head (`b213af8`) found no Blocker, High or Medium issues. It reproduced the lockfile from `main`'s lockfile plus the override, checked the integrity hashes against the registry, and confirmed that 3.25.0 is the first stable release after 3.24.6. Its findings and their dispositions:
+
+| Finding                                                                                              | Disposition                                                                 |
+| ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Low: the `pnpm-workspace.yaml` comment named only the api and migrate images                         | Fixed: api, web and migrate                                                 |
+| Low: the compatibility check cited `createConnection`, but the CLI calls `createPool`                | Fixed (§5); both are exported                                               |
+| Low: an unversioned selector would keep forcing 3.25.0 after a Prisma upgrade (a possible downgrade) | Fixed: versioned selector `prisma@7>mysql2@<3.25.0` (§3)                    |
+| Info: ownership refers to a policy that P1-B3 has not yet introduced                                 | Tracked in the Owner's security follow-up register (SF-1) until P1-B3 lands |
+| Info: the CI audit step is report-only, so a reintroduced advisory would not fail CI                 | P1-B3 (D12/X-42) scope                                                      |
+| Info: state the advisory's trigger condition                                                         | Added (§1)                                                                  |
+
+The existing `@prisma/config>effect` override uses the same unversioned form. Changing it is outside SF-1 and is noted for P1-B3.
