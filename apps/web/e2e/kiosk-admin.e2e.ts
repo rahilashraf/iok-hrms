@@ -591,8 +591,15 @@ test('custom PIN: Owner only; typed twice; trivial, mismatched and reason-carryi
   );
   expect(audit.rows.map((r) => r.details)).toEqual([{ issuance: 'CUSTOM' }]);
   expect(JSON.stringify(audit.rows)).not.toContain(pin);
+  // Only this person's PIN requests: scanning every row in the table matched the 4-digit PIN
+  // by chance inside unrelated UUIDs and values (a false positive, not a stored PIN).
   const keys = await db().query<{ request_hash: Buffer; response_body: unknown }>(
-    'SELECT request_hash, response_body FROM idempotency_keys',
+    'SELECT request_hash, response_body FROM idempotency_keys WHERE scope = $1',
+    [`POST /attendance/identities/${p.id}/pin`],
+  );
+  expect(keys.rows.length).toBeGreaterThan(0);
+  expect(keys.rows.map((r) => r.response_body)).toEqual(
+    keys.rows.map(() => ({ replay: 'refused' })),
   );
   expect(JSON.stringify(keys.rows)).not.toContain(pin);
 });
