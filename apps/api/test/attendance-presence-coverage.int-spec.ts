@@ -534,9 +534,10 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
         provisional: false,
         session: { status: 'CLOSED' },
       });
-      expect(view.presenceCoverage[0]!.session!.endAt).toBe(
-        new Date(at(date, '17:05')).toISOString(),
-      );
+      // The kiosk clock ticks a millisecond per action (as in the D7 comparison below).
+      expect(
+        Math.abs(Date.parse(view.presenceCoverage[0]!.session!.endAt!) - at(date, '17:05')),
+      ).toBeLessThan(50);
       expect(await prompts(m.id)).toEqual([]);
 
       // D7: coverage adds nothing. Same time, same allocations and totals as the control Person
