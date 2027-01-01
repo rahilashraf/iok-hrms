@@ -77,13 +77,17 @@ export async function reevaluatePresencePrompts(
     { includeVoid: true },
   );
   const spans = (s: CoverageSession, t: number) => s.start <= t && t <= (s.end ?? s.horizon);
-  const candidates = due.filter((r) =>
-    sessions.some((s) => spans(s, r.anchorStart.getTime())),
-  );
+  const candidates = due.filter((r) => sessions.some((s) => spans(s, r.anchorStart.getTime())));
   if (candidates.length === 0) return 0;
   const live = sessions.filter((s) => s.status !== 'VOID');
   const prompts = await tx.$queryRaw<
-    { id: string; occurrence_id: string; dedupe_key: string; status: string; resolved_at: Date | null }[]
+    {
+      id: string;
+      occurrence_id: string;
+      dedupe_key: string;
+      status: string;
+      resolved_at: Date | null;
+    }[]
   >`
     SELECT id, occurrence_id, dedupe_key, status::text AS status, resolved_at
     FROM attendance_exceptions
@@ -102,7 +106,9 @@ export async function reevaluatePresencePrompts(
           p.resolved_at !== null &&
           (p.dedupe_key === base || p.dedupe_key.startsWith(`${base}:R:`)),
       )
-      .sort((a, b) => b.resolved_at!.getTime() - a.resolved_at!.getTime() || b.id.localeCompare(a.id));
+      .sort(
+        (a, b) => b.resolved_at!.getTime() - a.resolved_at!.getTime() || b.id.localeCompare(a.id),
+      );
     const latest = closed[0];
     let dedupe = base;
     if (latest) {

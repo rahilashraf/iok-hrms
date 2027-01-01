@@ -53,26 +53,37 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     expect(coverageOf(duty(), [open], NOW)).toMatchObject({ provisional: true, sessionEnd: null });
     expect(coverageOf(duty(), [open], new Date(T))).not.toBeNull();
     expect(coverageOf(duty(), [open], new Date(T - 1))).toBeNull();
-    expect(coverageOf(duty(), [session({ status: 'OPEN', end: null, horizon: T - 1 })], NOW)).toBeNull();
+    expect(
+      coverageOf(duty(), [session({ status: 'OPEN', end: null, horizon: T - 1 })], NOW),
+    ).toBeNull();
   });
 
   it('D1 safeguard: an unresolved session covers only up to its last recorded evidence, never to its horizon', () => {
     const clockInOnly = session({ status: 'UNRESOLVED', end: null, start: T - 60 * MIN });
     expect(lastRecordedEvidence(clockInOnly)).toBe(T - 60 * MIN);
     expect(coverageOf(duty(), [clockInOnly], NOW)).toBeNull();
-    expect(coverageOf(duty(), [session({ status: 'UNRESOLVED', end: null, start: T })], NOW)).toMatchObject({
+    expect(
+      coverageOf(duty(), [session({ status: 'UNRESOLVED', end: null, start: T })], NOW),
+    ).toMatchObject({
       provisional: true,
     });
     // A break recorded after the start is evidence of presence up to its end.
     const withBreak = session({
       status: 'UNRESOLVED',
       end: null,
-      breaks: [{ start: T - 30 * MIN, end: T - 20 * MIN }, { start: T + 30 * MIN, end: T + 40 * MIN }],
+      breaks: [
+        { start: T - 30 * MIN, end: T - 20 * MIN },
+        { start: T + 30 * MIN, end: T + 40 * MIN },
+      ],
     });
     expect(lastRecordedEvidence(withBreak)).toBe(T + 40 * MIN);
     expect(coverageOf(duty(), [withBreak], NOW)).not.toBeNull();
     // An open break's start is the last evidence.
-    const openBreak = session({ status: 'UNRESOLVED', end: null, breaks: [{ start: T - 5 * MIN, end: null }] });
+    const openBreak = session({
+      status: 'UNRESOLVED',
+      end: null,
+      breaks: [{ start: T - 5 * MIN, end: null }],
+    });
     expect(lastRecordedEvidence(openBreak)).toBe(T - 5 * MIN);
     expect(coverageOf(duty(), [openBreak], NOW)).toBeNull();
   });
@@ -91,7 +102,11 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     expect(at({ start: T + 1, end: T + 10 * MIN })).not.toBeNull();
     expect(onBreakAt({ breaks: [{ start: T - 1, end: null }] }, T)).toBe(true);
     expect(
-      coverageOf(duty(), [session({ status: 'OPEN', end: null, breaks: [{ start: T - MIN, end: null }] })], NOW),
+      coverageOf(
+        duty(),
+        [session({ status: 'OPEN', end: null, breaks: [{ start: T - MIN, end: null }] })],
+        NOW,
+      ),
     ).toBeNull();
   });
 
@@ -100,7 +115,9 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     expect(coverageOf(duty(), [session({ startLocationId: OTHER })], NOW)).toBeNull();
     expect(coverageOf(duty(null), [session()], NOW)).toBeNull();
     expect(coverageOf(duty(), [session({ startLocationId: null })], NOW)).toBeNull();
-    expect(sessionCovers(session({ startLocationId: null }), 'CLOSED', T, null, NOW.getTime())).toBe(false);
+    expect(
+      sessionCovers(session({ startLocationId: null }), 'CLOSED', T, null, NOW.getTime()),
+    ).toBe(false);
   });
 
   it('picks the covering session among several (only one can cover an instant)', () => {
@@ -113,12 +130,28 @@ describe('presence coverage (Imam exception D1–D3)', () => {
   it('D6: coverage removed since a reviewer closed the prompt — voided or unresolved later, judged as it was then', () => {
     const closedAt = new Date(T + 200 * MIN);
     // A covering session voided after the decision (a correction or void).
-    expect(coverageRemovedSince(duty(), [session({ status: 'VOID', voidedAt: T + 300 * MIN })], closedAt)).toBe(true);
+    expect(
+      coverageRemovedSince(
+        duty(),
+        [session({ status: 'VOID', voidedAt: T + 300 * MIN })],
+        closedAt,
+      ),
+    ).toBe(true);
     // Voided before the decision: the reviewer did not rely on it.
-    expect(coverageRemovedSince(duty(), [session({ status: 'VOID', voidedAt: T + 100 * MIN })], closedAt)).toBe(false);
+    expect(
+      coverageRemovedSince(
+        duty(),
+        [session({ status: 'VOID', voidedAt: T + 100 * MIN })],
+        closedAt,
+      ),
+    ).toBe(false);
     // Written after the decision: not the reviewer's evidence.
     expect(
-      coverageRemovedSince(duty(), [session({ status: 'VOID', createdAt: T + 250 * MIN, voidedAt: T + 300 * MIN })], closedAt),
+      coverageRemovedSince(
+        duty(),
+        [session({ status: 'VOID', createdAt: T + 250 * MIN, voidedAt: T + 300 * MIN })],
+        closedAt,
+      ),
     ).toBe(false);
     // Open at the decision, unresolved later (a forgotten clock-out).
     expect(
@@ -130,7 +163,11 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     ).toBe(true);
     // A voided session that never covered (another location) is not a removal.
     expect(
-      coverageRemovedSince(duty(), [session({ status: 'VOID', voidedAt: T + 300 * MIN, startLocationId: OTHER })], closedAt),
+      coverageRemovedSince(
+        duty(),
+        [session({ status: 'VOID', voidedAt: T + 300 * MIN, startLocationId: OTHER })],
+        closedAt,
+      ),
     ).toBe(false);
     // A live session (still covering) is not a removal.
     expect(coverageRemovedSince(duty(), [session()], closedAt)).toBe(false);

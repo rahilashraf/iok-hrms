@@ -164,7 +164,12 @@ export function coverageRemovedSince(
   return sessions.some((s) => {
     if (s.createdAt > c) return false;
     if (s.voidedAt !== null && s.voidedAt > c) {
-      const then = s.end !== null ? 'CLOSED' : s.unresolvedAt !== null && s.unresolvedAt <= c ? 'UNRESOLVED' : 'OPEN';
+      const then =
+        s.end !== null
+          ? 'CLOSED'
+          : s.unresolvedAt !== null && s.unresolvedAt <= c
+            ? 'UNRESOLVED'
+            : 'OPEN';
       return sessionCovers(s, then, t, location, c);
     }
     if (s.status === 'UNRESOLVED' && s.unresolvedAt !== null && s.unresolvedAt > c) {
