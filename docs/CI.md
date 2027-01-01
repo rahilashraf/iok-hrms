@@ -20,7 +20,7 @@ Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 r
 - **Fails closed:**
   - `pnpm audit` cannot run, times out, or exits with an unexpected status (for example, the registry is unreachable);
   - its output is not JSON, is an error object, or is internally inconsistent. For low, moderate, high and critical, the number of advisories listed must equal the registry's metadata count exactly, and the exit status must agree with the list. pnpm's `auditConfig.ignoreGhsas`/`ignoreCves` and its audit level remove advisories from the list without lowering the counts, so a hidden advisory shows up as a mismatch;
-  - `auditConfig`, `ignoreGhsas` or `ignoreCves` appears anywhere outside comments in `pnpm-workspace.yaml`, or `auditConfig` is in `package.json`'s `pnpm` field (these are checked before the audit runs);
+  - `auditConfig`, `ignoreGhsas` or `ignoreCves` appears anywhere in `pnpm-workspace.yaml` (comments included, in any letter case; rename such a comment), or `auditConfig` is in `package.json`'s `pnpm` field (these are checked before the audit runs);
   - the registry reports muted advisories;
   - an advisory, or a non-zero metadata count, has an unknown severity;
   - the register is invalid.

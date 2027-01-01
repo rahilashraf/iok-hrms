@@ -95,13 +95,17 @@ function isDate(value) {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
-function nonEmptyText(value) {
-  if (typeof value !== 'string') return false;
-  const text = value
+function normalizeText(value) {
+  return value
     .normalize('NFKC')
     .replace(/[\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\s]+/gu, ' ')
     .replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, '')
     .toLowerCase();
+}
+
+function nonEmptyText(value) {
+  if (typeof value !== 'string') return false;
+  const text = normalizeText(value);
   return /\p{L}/u.test(text) && !PLACEHOLDERS.has(text);
 }
 
@@ -180,7 +184,7 @@ export function parseExceptions(text, today) {
     for (const field of ['exposure', 'mitigation', 'remediationPlan', 'accountableOwner']) {
       if (!nonEmptyText(entry[field])) throw new GateError(`${where}: ${field} is required`);
     }
-    if (ROLE_ONLY.has(entry.accountableOwner.normalize('NFKC').trim().toLowerCase())) {
+    if (ROLE_ONLY.has(normalizeText(entry.accountableOwner))) {
       throw new GateError(`${where}: accountableOwner must name a person, not only a role`);
     }
     const approval = entry.ownerApproval;
@@ -314,11 +318,9 @@ export function parseAudit(stdout, status) {
  * any is configured. `workspaceYaml` and `packageJson` are the root files' text.
  */
 export function checkAuditConfig(workspaceYaml, packageJson) {
-  const uncommented = workspaceYaml
-    .split('\n')
-    .map((line) => line.replace(/(^|\s)#.*$/, ''))
-    .join('\n');
-  if (/auditConfig|ignoreGhsas|ignoreCves/.test(uncommented)) {
+  // The raw text is scanned (comments included): quoting makes comment removal unreliable, and
+  // a false match only fails closed.
+  if (/auditConfig|ignoreGhsas|ignoreCves/i.test(workspaceYaml)) {
     throw new GateError(
       'pnpm-workspace.yaml configures audit ignores: exceptions must go through the register',
     );
@@ -674,13 +676,18 @@ function selfTest() {
       `workspace yaml ${JSON.stringify(yaml)}`,
     );
   }
-  expect(
-    (() => {
-      checkAuditConfig('# auditConfig is not allowed here (comment)\npackages: []', '{}');
-      return true;
-    })(),
-    'a comment mentioning auditConfig is allowed',
+  throws(
+    () => checkAuditConfig('{packages: [a], x: "y #", auditConfig: {ignoreGhsas: [GHSA-1]}}', '{}'),
+    /audit ignores/,
+    'flow mapping with # in a quoted value',
   );
+  for (const owner of ['Owner.', '\u200BOwner']) {
+    bad(
+      exception({ accountableOwner: owner }),
+      /accountableOwner/,
+      `role-only owner ${JSON.stringify(owner)}`,
+    );
+  }
   bad(
     exception({
       ownerApproval: { approvedBy: 'Owner', date: '2026-12-01', reference: 'synthetic-ref' },
