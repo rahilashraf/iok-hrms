@@ -13,18 +13,21 @@ All four must pass. A failed, cancelled or skipped shard fails its aggregate. Th
 
 ## Dependency audit gate
 
-Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 removed the last high advisory. The step **Dependency audit gate (production, blocking)** in the static job runs `scripts/ci/dependency-audit-gate.mjs`. It first runs a self-test against synthetic fixtures, then gates `pnpm audit --prod --json`.
+Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 removed the last high advisory. The step **Dependency audit gate (production, blocking)** in the static job runs `scripts/ci/dependency-audit-gate.mjs`. It first runs a self-test against synthetic fixtures, then gates `pnpm audit --prod --json --audit-level low` (the explicit level overrides any `.npmrc` setting).
 
 - **Blocks:** any **high** or **critical** advisory in a production dependency, unless a valid exception in `security/dependency-audit-exceptions.json` covers it.
 - **Reports, never discards:** low and moderate advisories are listed in the step log and do not fail the build.
 - **Fails closed:**
   - `pnpm audit` cannot run or exits with an unexpected status (for example, the registry is unreachable);
-  - its output is not JSON, is an error object, or is internally inconsistent (advisories, metadata counts and exit status must agree);
-  - an advisory is muted through pnpm configuration instead of the register;
-  - an advisory has an unknown severity;
+  - its output is not JSON, is an error object, or is internally inconsistent. For low, moderate, high and critical, the number of advisories listed must equal the registry's metadata count exactly, and the exit status must agree with the list. pnpm's `auditConfig.ignoreGhsas`/`ignoreCves` and its audit level remove advisories from the list without lowering the counts, so a hidden advisory shows up as a mismatch;
+  - `auditConfig` is present in `pnpm-workspace.yaml` or in `package.json`'s `pnpm` field (these are checked before the audit runs);
+  - the registry reports muted advisories;
+  - an advisory, or a non-zero metadata count, has an unknown severity;
   - the register is invalid.
 
   If the registry is down, the job fails; a rerun after recovery is the remedy.
+
+- **Info:** pnpm never lists info-level advisories (they are below every audit level), so the gate reports only the registry's info count. Info never blocks.
 
 - **Development dependencies** are not gated. A full `pnpm audit` is a reviewer's check. The pre-existing low and moderate development-only `minimatch` advisories are tracked in the Owner's security register.
 
@@ -35,9 +38,9 @@ Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 r
 | Field           | Meaning                                                                                         |
 | --------------- | ----------------------------------------------------------------------------------------------- |
 | `advisory`      | The GHSA id                                                                                     |
-| `package`       | The package name, exactly as the audit reports it                                               |
+| `package`       | The npm package name (scoped allowed), exactly as the audit reports it                          |
 | `versions`      | Every **installed** vulnerable version it covers, as exact versions (no ranges)                 |
-| `severity`      | The highest severity it is approved for; an advisory rated higher is not covered                |
+| `severity`      | The advisory's severity; it must match exactly, so a re-rated advisory needs a new approval     |
 | `exposure`      | How, and whether, the vulnerable code is reachable in this project                              |
 | `justification` | Why the advisory cannot be fixed now                                                            |
 | `ownerApproval` | `approvedBy`, `date` (YYYY-MM-DD, not in the future) and `reference` (where the Owner approved) |

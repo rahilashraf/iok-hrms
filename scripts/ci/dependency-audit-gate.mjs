@@ -10,8 +10,10 @@
 //   every installed vulnerable version listed, Owner-approved, and not expired.
 // - Low and moderate advisories are reported, never discarded, and do not fail the build.
 // - The gate fails closed: an audit that cannot run, output that cannot be parsed or is
-//   inconsistent, an advisory muted outside this register, an unknown severity, or an invalid
-//   exception register all fail the build.
+//   inconsistent (including metadata counts that differ from the advisories listed, which is
+//   how pnpm's own ignore settings would show), pnpm audit ignore settings, an advisory muted
+//   outside this register, an unknown severity, or an invalid exception register all fail the
+//   build.
 // Node built-ins only.
 
 import { spawnSync } from 'node:child_process';
@@ -35,6 +37,8 @@ const EXCEPTION_KEYS = [
   'expires',
 ];
 const APPROVAL_KEYS = ['approvedBy', 'date', 'reference'];
+// npm package name, optionally scoped. Names are compared exactly when matching.
+const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
 
 class GateError extends Error {}
 
@@ -76,7 +80,7 @@ export function parseExceptions(text, today) {
     if (missing.length > 0) throw new GateError(`${where}: missing ${missing.join(', ')}`);
     if (unknown.length > 0) throw new GateError(`${where}: unknown keys ${unknown.join(', ')}`);
     if (!GHSA.test(entry.advisory)) throw new GateError(`${where}: advisory must be a GHSA id`);
-    if (!nonEmptyText(entry.package) || /\s/.test(entry.package)) {
+    if (typeof entry.package !== 'string' || !PACKAGE_NAME.test(entry.package)) {
       throw new GateError(`${where}: package must be a package name`);
     }
     if (
@@ -146,6 +150,11 @@ export function parseAudit(stdout, status) {
       throw new GateError(`pnpm audit metadata has no valid ${severity} count`);
     }
   }
+  for (const [key, value] of Object.entries(counts)) {
+    if (!SEVERITIES.includes(key) && value !== 0) {
+      throw new GateError(`pnpm audit metadata has an unknown severity ${key}`);
+    }
+  }
 
   const advisories = Object.values(data.advisories).map((a) => {
     if (
@@ -180,21 +189,48 @@ export function parseAudit(stdout, status) {
     };
   });
 
-  // The two views of the same audit must agree, or something is wrong with the output.
-  const total = SEVERITIES.reduce((sum, s) => sum + counts[s], 0);
-  if ((advisories.length === 0) !== (total === 0)) {
-    throw new GateError('pnpm audit advisories and metadata counts disagree');
-  }
+  // The two views of the same audit must agree exactly. The metadata counts come from the
+  // registry; pnpm's ignoreGhsas/ignoreCves settings and its audit level remove advisories from
+  // the list without lowering the counts, so any difference means an advisory is hidden.
+  // pnpm never lists info advisories (they are below every audit level), so the info count is
+  // reported as a number only.
   for (const severity of SEVERITIES) {
-    const listed = advisories.some((a) => a.severity === severity);
-    if (listed !== counts[severity] > 0) {
-      throw new GateError(`pnpm audit advisories and the ${severity} count disagree`);
+    const listed = advisories.filter((a) => a.severity === severity).length;
+    const disagree = severity === 'info' ? listed > counts.info : listed !== counts[severity];
+    if (disagree) {
+      throw new GateError(
+        `pnpm audit lists ${listed} ${severity} advisory(ies) but counts ${counts[severity]}; ` +
+          'an advisory may be hidden by pnpm configuration',
+      );
     }
   }
   if ((status === 1) !== advisories.length > 0) {
     throw new GateError(`pnpm audit exit status ${status} does not match its advisories`);
   }
-  return advisories;
+  return { advisories, infoCount: counts.info };
+}
+
+/**
+ * pnpm's own audit ignore settings would bypass the register, so the gate refuses to run while
+ * any is configured. `workspaceYaml` and `packageJson` are the root files' text.
+ */
+export function checkAuditConfig(workspaceYaml, packageJson) {
+  if (/^\s*(auditConfig|ignoreGhsas|ignoreCves)\s*:/m.test(workspaceYaml)) {
+    throw new GateError(
+      'pnpm-workspace.yaml configures audit ignores: exceptions must go through the register',
+    );
+  }
+  let pkg;
+  try {
+    pkg = JSON.parse(packageJson);
+  } catch {
+    throw new GateError('package.json is not valid JSON');
+  }
+  if (isPlainObject(pkg) && isPlainObject(pkg.pnpm) && 'auditConfig' in pkg.pnpm) {
+    throw new GateError(
+      'package.json configures pnpm audit ignores: exceptions must go through the register',
+    );
+  }
 }
 
 /** Decide the outcome. Pure: no I/O, `today` is an explicit YYYY-MM-DD (UTC). */
@@ -219,7 +255,7 @@ export function evaluate(advisories, exceptions, today) {
         reason = `exception expired on ${candidate.expires}`;
       } else if (uncovered.length > 0) {
         reason = `exception does not list installed version(s) ${uncovered.join(', ')}`;
-      } else if (SEVERITIES.indexOf(candidate.severity) < SEVERITIES.indexOf(a.severity)) {
+      } else if (candidate.severity !== a.severity) {
         reason = `exception was approved for ${candidate.severity}, advisory is ${a.severity}`;
       } else {
         lines.push(
@@ -249,15 +285,24 @@ export function evaluate(advisories, exceptions, today) {
 function run() {
   const today = new Date().toISOString().slice(0, 10);
   const exceptions = parseExceptions(readFileSync(EXCEPTIONS_PATH, 'utf8'), today);
-  const result = spawnSync('pnpm', ['audit', '--prod', '--json'], {
+  checkAuditConfig(
+    readFileSync('pnpm-workspace.yaml', 'utf8'),
+    readFileSync('package.json', 'utf8'),
+  );
+  // An explicit audit level overrides any audit-level setting in .npmrc.
+  const result = spawnSync('pnpm', ['audit', '--prod', '--json', '--audit-level', 'low'], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });
   if (result.error) throw new GateError(`could not run pnpm audit: ${result.error.message}`);
-  const advisories = parseAudit(result.stdout, result.status);
+  const { advisories, infoCount } = parseAudit(result.stdout, result.status);
   const { blocked, lines, warnings } = evaluate(advisories, exceptions, today);
 
-  const counts = SEVERITIES.map((s) => `${s} ${advisories.filter((a) => a.severity === s).length}`);
+  const counts = SEVERITIES.map((s) =>
+    s === 'info'
+      ? `info ${infoCount}`
+      : `${s} ${advisories.filter((a) => a.severity === s).length}`,
+  );
   process.stdout.write(`dependency audit (production, ${today} UTC): ${counts.join(', ')}\n`);
   for (const line of lines) process.stdout.write(`  ${line}\n`);
   for (const warning of warnings) process.stdout.write(`  WARNING   ${warning}\n`);
@@ -327,7 +372,7 @@ function selfTest() {
   const register = (...entries) => JSON.stringify({ version: 1, exceptions: entries });
   const TODAY = '2027-01-15';
   const gate = (auditText, status, registerText, today = TODAY) =>
-    evaluate(parseAudit(auditText, status), parseExceptions(registerText, today), today);
+    evaluate(parseAudit(auditText, status).advisories, parseExceptions(registerText, today), today);
 
   // Clean audit passes; low/moderate are reported but never block.
   expect(gate(audit([]), 0, register()).blocked === 0, 'clean audit passes');
@@ -378,6 +423,18 @@ function selfTest() {
     gate(crit, 1, register(exception())).blocked === 1,
     'high exception does not cover critical',
   );
+  expect(
+    gate(one, 1, register(exception({ severity: 'critical' }))).blocked === 1,
+    'critical exception does not cover high (severity must match exactly)',
+  );
+  const twoPackages = audit([
+    advisory(ID_A, 'synthetic-pkg', 'high', '1.0.0'),
+    advisory(ID_A, 'other-pkg', 'high', '1.0.0'),
+  ]);
+  expect(
+    gate(twoPackages, 1, register(exception())).blocked === 1,
+    'one exception covers only its own package for a shared advisory',
+  );
   const two = JSON.parse(one);
   two.advisories['1'].findings.push({ version: '1.0.2', paths: ['apps__web>synthetic-pkg'] });
   expect(
@@ -407,7 +464,34 @@ function selfTest() {
   throws(() => parseAudit(audit([], [{ id: 1 }]), 0), /muted/, 'muted advisories');
   const badCount = JSON.parse(one);
   badCount.metadata.vulnerabilities.high = 0;
-  throws(() => parseAudit(JSON.stringify(badCount), 1), /disagree/, 'counts disagree');
+  throws(() => parseAudit(JSON.stringify(badCount), 1), /hidden/, 'count lower than listed');
+  // A high advisory removed by pnpm ignore settings: the count stays, the listing shrinks.
+  const hidden = JSON.parse(one);
+  hidden.metadata.vulnerabilities.high = 2;
+  throws(() => parseAudit(JSON.stringify(hidden), 1), /hidden/, 'count higher than listed');
+  expect(
+    (() => {
+      try {
+        gate(JSON.stringify(hidden), 1, register(exception()));
+        return false;
+      } catch (error) {
+        return error instanceof GateError;
+      }
+    })(),
+    'a hidden high advisory is not bypassed by a valid exception for another',
+  );
+  const infoOnly = JSON.parse(audit([]));
+  infoOnly.metadata.vulnerabilities.info = 2;
+  expect(
+    parseAudit(JSON.stringify(infoOnly), 0).infoCount === 2,
+    'info advisories are counted though pnpm never lists them',
+  );
+  const extraKey = JSON.parse(audit([]));
+  extraKey.metadata.vulnerabilities.severe = 1;
+  throws(() => parseAudit(JSON.stringify(extraKey), 0), /unknown severity/, 'unknown count key');
+  const noMuted = JSON.parse(audit([]));
+  delete noMuted.muted;
+  throws(() => parseAudit(JSON.stringify(noMuted), 0), /muted/, 'muted missing');
   const badSeverity = JSON.parse(one);
   badSeverity.advisories['1'].severity = 'severe';
   throws(() => parseAudit(JSON.stringify(badSeverity), 1), /unknown severity/, 'unknown severity');
@@ -453,6 +537,39 @@ function selfTest() {
     'review after expiry',
   );
   bad(exception({ expires: '2026-12-01' }), /precede/, 'expiry before approval');
+  bad(exception({ reviewDate: '2026-12-15' }), /precede/, 'review before approval');
+  bad(
+    exception({
+      ownerApproval: { approvedBy: 'Owner', date: '2027-01-01', reference: 'r', extra: 'x' },
+    }),
+    /ownerApproval/,
+    'approval with an unknown key',
+  );
+  bad(
+    exception({ ownerApproval: { approvedBy: ' ', date: '2027-01-01', reference: 'ref-1' } }),
+    /ownerApproval/,
+    'approval with an empty approver',
+  );
+  bad(exception({ package: 'two words' }), /package/, 'invalid package name');
+  expect(
+    parseExceptions(register(exception({ package: 'qs' })), TODAY).length === 1 &&
+      parseExceptions(register(exception({ package: '@scope/pkg' })), TODAY).length === 1,
+    'short and scoped package names are accepted',
+  );
+
+  // pnpm's own audit ignore settings are refused.
+  checkAuditConfig('packages:\n  - apps/*\n', '{"name":"x"}');
+  checks += 1;
+  throws(
+    () => checkAuditConfig('auditConfig:\n  ignoreGhsas:\n    - GHSA-2222-3333-4444\n', '{}'),
+    /register/,
+    'workspace auditConfig',
+  );
+  throws(
+    () => checkAuditConfig('', '{"pnpm":{"auditConfig":{"ignoreCves":["CVE-1"]}}}'),
+    /register/,
+    'package.json auditConfig',
+  );
   throws(
     () => parseExceptions(register(exception(), exception()), TODAY),
     /duplicate/,
