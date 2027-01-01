@@ -44,10 +44,44 @@ const EXCEPTION_KEYS = [
 const APPROVAL_KEYS = ['approvedBy', 'date', 'reference'];
 export const MAX_EXCEPTION_DAYS = 30;
 // Text fields are checked for presence, not quality: quality is the Owner's approval and the
-// pull-request review. Obvious placeholders are refused so an empty form cannot pass.
-const PLACEHOLDERS = new Set(['n/a', 'na', 'none', 'tbd', 'todo', 'tba', '-', '?', '...', 'x']);
-// npm package name, optionally scoped. Names are compared exactly when matching.
-const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
+// pull-request review. Obvious placeholders are refused so an empty form cannot pass: text is
+// normalized (NFKC, invisible and space characters and surrounding punctuation removed) and
+// must contain a letter.
+const PLACEHOLDERS = new Set([
+  'n/a',
+  'na',
+  'n.a',
+  'none',
+  'nil',
+  'null',
+  'tbd',
+  'tbc',
+  'tba',
+  'todo',
+  'pending',
+  'unknown',
+  'same',
+  'see above',
+  'as above',
+  'x',
+  'xx',
+  'xxx',
+]);
+// The accountable owner must be named, not a bare role.
+const ROLE_ONLY = new Set([
+  'owner',
+  'the owner',
+  'admin',
+  'administrator',
+  'team',
+  'it',
+  'security',
+]);
+// npm package name (lowercase), optionally scoped. Names are compared exactly when matching.
+const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/;
+// An exact semantic version (no ranges).
+const EXACT_VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
+const AUDIT_TIMEOUT_MS = 300_000;
 
 class GateError extends Error {}
 
@@ -63,8 +97,43 @@ function isDate(value) {
 
 function nonEmptyText(value) {
   if (typeof value !== 'string') return false;
-  const text = value.trim();
-  return text.length > 0 && !PLACEHOLDERS.has(text.toLowerCase().replace(/\.$/, ''));
+  const text = value
+    .normalize('NFKC')
+    .replace(/[\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\s]+/gu, ' ')
+    .replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, '')
+    .toLowerCase();
+  return /\p{L}/u.test(text) && !PLACEHOLDERS.has(text);
+}
+
+/**
+ * JSON.parse keeps the last of duplicate keys silently, so a register could show a reviewer one
+ * value and apply another. Refuse any object with a repeated key.
+ */
+function assertNoDuplicateKeys(text) {
+  const stack = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"') {
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === '\\' ? 2 : 1;
+      const raw = text.slice(i, j + 1);
+      let k = j + 1;
+      while (k < text.length && /\s/.test(text[k])) k += 1;
+      const top = stack[stack.length - 1];
+      if (text[k] === ':' && top instanceof Set) {
+        const key = JSON.parse(raw);
+        if (top.has(key)) throw new GateError(`exception register repeats the key "${key}"`);
+        top.add(key);
+      }
+      i = j + 1;
+      continue;
+    }
+    if (c === '{') stack.push(new Set());
+    else if (c === '[') stack.push(null);
+    else if (c === '}' || c === ']') stack.pop();
+    i += 1;
+  }
 }
 
 function daysBetween(from, to) {
@@ -79,6 +148,7 @@ export function parseExceptions(text, today) {
   } catch (error) {
     throw new GateError(`exception register is not valid JSON: ${error.message}`);
   }
+  assertNoDuplicateKeys(text);
   if (!isPlainObject(data) || data.version !== 1 || !Array.isArray(data.exceptions)) {
     throw new GateError('exception register must be {"version": 1, "exceptions": [...]}');
   }
@@ -101,13 +171,17 @@ export function parseExceptions(text, today) {
     if (
       !Array.isArray(entry.versions) ||
       entry.versions.length === 0 ||
-      !entry.versions.every((v) => typeof v === 'string' && /^\d+\.\d+\.\d+\S*$/.test(v))
+      !entry.versions.every((v) => typeof v === 'string' && EXACT_VERSION.test(v)) ||
+      new Set(entry.versions).size !== entry.versions.length
     ) {
       throw new GateError(`${where}: versions must list exact installed versions`);
     }
     if (!SEVERITIES.includes(entry.severity)) throw new GateError(`${where}: unknown severity`);
     for (const field of ['exposure', 'mitigation', 'remediationPlan', 'accountableOwner']) {
       if (!nonEmptyText(entry[field])) throw new GateError(`${where}: ${field} is required`);
+    }
+    if (ROLE_ONLY.has(entry.accountableOwner.normalize('NFKC').trim().toLowerCase())) {
+      throw new GateError(`${where}: accountableOwner must name a person, not only a role`);
     }
     const approval = entry.ownerApproval;
     if (
@@ -130,9 +204,10 @@ export function parseExceptions(text, today) {
     if (entry.reviewDate > entry.expires) {
       throw new GateError(`${where}: review date must not be after the expiry date`);
     }
-    if (daysBetween(approval.date, entry.expires) > MAX_EXCEPTION_DAYS) {
+    // Valid from the approval date through the expiry date inclusive: at most 30 calendar days.
+    if (daysBetween(approval.date, entry.expires) + 1 > MAX_EXCEPTION_DAYS) {
       throw new GateError(
-        `${where}: expires more than ${MAX_EXCEPTION_DAYS} days after its approval; ` +
+        `${where}: valid for more than ${MAX_EXCEPTION_DAYS} days from its approval; ` +
           'an extension needs a new Owner approval',
       );
     }
@@ -239,7 +314,11 @@ export function parseAudit(stdout, status) {
  * any is configured. `workspaceYaml` and `packageJson` are the root files' text.
  */
 export function checkAuditConfig(workspaceYaml, packageJson) {
-  if (/^\s*(auditConfig|ignoreGhsas|ignoreCves)\s*:/m.test(workspaceYaml)) {
+  const uncommented = workspaceYaml
+    .split('\n')
+    .map((line) => line.replace(/(^|\s)#.*$/, ''))
+    .join('\n');
+  if (/auditConfig|ignoreGhsas|ignoreCves/.test(uncommented)) {
     throw new GateError(
       'pnpm-workspace.yaml configures audit ignores: exceptions must go through the register',
     );
@@ -314,10 +393,20 @@ function run() {
     readFileSync('package.json', 'utf8'),
   );
   // An explicit audit level overrides any audit-level setting in .npmrc.
-  const result = spawnSync('pnpm', ['audit', '--prod', '--json', '--audit-level', 'low'], {
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
+  // The public registry is named explicitly so a registry setting cannot redirect the audit.
+  const result = spawnSync(
+    'pnpm',
+    [
+      'audit',
+      '--prod',
+      '--json',
+      '--audit-level',
+      'low',
+      '--registry',
+      'https://registry.npmjs.org/',
+    ],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: AUDIT_TIMEOUT_MS },
+  );
   if (result.error) throw new GateError(`could not run pnpm audit: ${result.error.message}`);
   const { advisories, infoCount } = parseAudit(result.stdout, result.status);
   const { blocked, lines, warnings } = evaluate(advisories, exceptions, today);
@@ -392,7 +481,7 @@ function selfTest() {
     accountableOwner: 'Synthetic Owner',
     ownerApproval: { approvedBy: 'Owner', date: '2027-01-01', reference: 'synthetic-ref' },
     reviewDate: '2027-01-20',
-    expires: '2027-01-31',
+    expires: '2027-01-30',
     ...overrides,
   });
   const register = (...entries) => JSON.stringify({ version: 1, exceptions: entries });
@@ -420,8 +509,8 @@ function selfTest() {
   const one = audit([advisory(ID_A, 'synthetic-pkg', 'high', '1.0.0')]);
   expect(gate(one, 1, register(exception())).blocked === 0, 'valid exception covers the advisory');
   expect(
-    gate(one, 1, register(exception()), '2027-01-31').blocked === 0,
-    'exception is valid through its expiry date (exactly 30 days after approval)',
+    gate(one, 1, register(exception()), '2027-01-30').blocked === 0,
+    'exception is valid through its expiry date (the 30th day from approval)',
   );
   expect(
     gate(one, 1, register(exception()), '2027-01-25').warnings.some((w) => /review date/.test(w)),
@@ -429,8 +518,8 @@ function selfTest() {
   );
   // Expired, or mismatched advisory, package, version or severity: no bypass.
   throws(
-    () => gate(one, 1, register(exception()), '2027-02-01'),
-    /expired on 2027-01-31/,
+    () => gate(one, 1, register(exception()), '2027-01-31'),
+    /expired on 2027-01-30/,
     'an expired exception fails the gate, matched or not',
   );
   throws(
@@ -550,7 +639,48 @@ function selfTest() {
   bad(exception({ mitigation: 'N/A' }), /mitigation/, 'placeholder mitigation');
   bad(exception({ remediationPlan: 'tbd' }), /remediationPlan/, 'placeholder remediation plan');
   bad(exception({ accountableOwner: '  ' }), /accountableOwner/, 'blank accountable owner');
-  bad(exception({ expires: '2027-02-01', reviewDate: '2027-01-20' }), /30 days/, '31-day lifetime');
+  bad(exception({ expires: '2027-01-31', reviewDate: '2027-01-20' }), /30 days/, '31-day lifetime');
+  for (const text of ['\u200B', '\u3164', '…', '—', 'TBD!', 'pending', 'n.a.', '.', '12345']) {
+    bad(
+      exception({ mitigation: text }),
+      /mitigation/,
+      `placeholder mitigation ${JSON.stringify(text)}`,
+    );
+  }
+  bad(exception({ accountableOwner: 'Owner' }), /accountableOwner/, 'role-only accountable owner');
+  bad(exception({ package: 'Synthetic-Pkg' }), /package/, 'uppercase package name');
+  bad(exception({ versions: ['1.0.0', '1.0.0'] }), /versions/, 'duplicate versions');
+  bad(exception({ versions: ['1.0.0||>=0'] }), /versions/, 'version with a range suffix');
+  throws(
+    () =>
+      parseExceptions(
+        register(exception()).replace(
+          '"expires":"2027-01-30"',
+          '"expires":"2026-01-01","expires":"2027-01-30"',
+        ),
+        TODAY,
+      ),
+    /repeats the key "expires"/,
+    'duplicate JSON key',
+  );
+  for (const yaml of [
+    "'auditConfig': {ignoreCves: [CVE-1]}",
+    '? auditConfig\n: {ignoreGhsas: []}',
+    'overrides: {}\nauditConfig:\n  ignoreGhsas: []',
+  ]) {
+    throws(
+      () => checkAuditConfig(yaml, '{}'),
+      /audit ignores/,
+      `workspace yaml ${JSON.stringify(yaml)}`,
+    );
+  }
+  expect(
+    (() => {
+      checkAuditConfig('# auditConfig is not allowed here (comment)\npackages: []', '{}');
+      return true;
+    })(),
+    'a comment mentioning auditConfig is allowed',
+  );
   bad(
     exception({
       ownerApproval: { approvedBy: 'Owner', date: '2026-12-01', reference: 'synthetic-ref' },

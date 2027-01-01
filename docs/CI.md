@@ -13,14 +13,14 @@ All four must pass. A failed, cancelled or skipped shard fails its aggregate. Th
 
 ## Dependency audit gate
 
-Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 removed the last high advisory. The step **Dependency audit gate (production, blocking)** in the static job runs `scripts/ci/dependency-audit-gate.mjs`. It first runs a self-test against synthetic fixtures, then gates `pnpm audit --prod --json --audit-level low` (the explicit level overrides any `.npmrc` setting).
+Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 removed the last high advisory. The step **Dependency audit gate (production, blocking)** in the static job runs `scripts/ci/dependency-audit-gate.mjs`. It first runs a self-test against synthetic fixtures, then gates `pnpm audit --prod --json --audit-level low --registry https://registry.npmjs.org/` (the explicit level and registry override any `.npmrc` setting, so a registry setting cannot redirect the audit). The audit is stopped after 5 minutes.
 
 - **Blocks:** any **high** or **critical** advisory in a production dependency, unless a valid exception in `security/dependency-audit-exceptions.json` covers it.
 - **Reports, never discards:** low and moderate advisories are listed in the step log and do not fail the build.
 - **Fails closed:**
-  - `pnpm audit` cannot run or exits with an unexpected status (for example, the registry is unreachable);
+  - `pnpm audit` cannot run, times out, or exits with an unexpected status (for example, the registry is unreachable);
   - its output is not JSON, is an error object, or is internally inconsistent. For low, moderate, high and critical, the number of advisories listed must equal the registry's metadata count exactly, and the exit status must agree with the list. pnpm's `auditConfig.ignoreGhsas`/`ignoreCves` and its audit level remove advisories from the list without lowering the counts, so a hidden advisory shows up as a mismatch;
-  - `auditConfig` is present in `pnpm-workspace.yaml` or in `package.json`'s `pnpm` field (these are checked before the audit runs);
+  - `auditConfig`, `ignoreGhsas` or `ignoreCves` appears anywhere outside comments in `pnpm-workspace.yaml`, or `auditConfig` is in `package.json`'s `pnpm` field (these are checked before the audit runs);
   - the registry reports muted advisories;
   - an advisory, or a non-zero metadata count, has an unknown severity;
   - the register is invalid.
@@ -33,28 +33,29 @@ Owner decision D12 (2026-12-31), implemented in Phase 1 batch P1-B3 after SF-1 r
 
 ### Exception register
 
-`security/dependency-audit-exceptions.json` is `{"version": 1, "exceptions": [...]}`. Each exception needs every field below. Unknown or missing fields, placeholders such as `n/a` or `TBD`, or an expired entry fail the gate.
+`security/dependency-audit-exceptions.json` is `{"version": 1, "exceptions": [...]}`. Each exception needs every field below. Unknown, missing or repeated fields (a JSON key given twice), placeholders, or an expired entry fail the gate. Text is normalized before the placeholder check (invisible and space characters and surrounding punctuation removed) and must contain a letter, so `N/A`, `TBD!`, `pending`, `…` or a zero-width space are refused.
 
 | Field              | Meaning                                                                                         |
 | ------------------ | ----------------------------------------------------------------------------------------------- |
 | `advisory`         | The GHSA id                                                                                     |
-| `package`          | The npm package name (scoped allowed), exactly as the audit reports it                          |
-| `versions`         | Every **installed** affected version it covers, as exact versions (no ranges)                   |
+| `package`          | The npm package name (lowercase, scoped allowed), exactly as the audit reports it               |
+| `versions`         | Every **installed** affected version it covers, as exact versions (no ranges, no duplicates)    |
 | `severity`         | The advisory's severity; it must match exactly, so a re-rated advisory needs a new approval     |
 | `exposure`         | The production exposure assessment: how, and whether, the vulnerable code is reachable          |
 | `mitigation`       | What limits the risk until it is fixed                                                          |
 | `remediationPlan`  | How and when it will be fixed (for example the upgrade that removes it)                         |
-| `accountableOwner` | The named person accountable for the remediation                                                |
+| `accountableOwner` | The named person accountable for the remediation (a bare role such as `Owner` is refused)       |
 | `ownerApproval`    | `approvedBy`, `date` (YYYY-MM-DD, not in the future) and `reference` (where the Owner approved) |
 | `reviewDate`       | When to review it, between the approval and the expiry; afterwards the gate warns               |
-| `expires`          | The last day it applies (inclusive, UTC), **at most 30 days after the approval date**           |
+| `expires`          | The last day it applies (inclusive, UTC); valid for **at most 30 calendar days** from approval  |
 
 **Rules:**
 
 - **Matching is exact.** An exception covers an advisory only if the GHSA id, package and severity all match and every installed affected version is listed. A mismatched exception does not bypass; the gate reports the reason.
 - **Expired means failed.** From the day after `expires`, the gate fails until the entry is removed or re-approved, even if the advisory has gone.
-- **No automatic renewal.** The expiry can be at most 30 days after `ownerApproval.date`. An extension therefore needs a new Owner approval, with a new date and reference, in a reviewed pull request.
+- **No automatic renewal.** An exception is valid for at most 30 calendar days counting the approval date and the expiry date (approved 2027-01-01, it expires on 2027-01-30 at the latest). An extension therefore needs a new Owner approval, with a new date and reference, in a reviewed pull request.
 - **Quality is reviewed, not counted.** The gate checks that each text field is present and is not a placeholder. Whether the exposure assessment, mitigation and plan are adequate is decided by the Owner's approval and the pull-request review, not by a character count.
+- **Owner approval is a process control.** The gate checks that `ownerApproval` is complete; it cannot prove that the Owner gave it. The `reference` must point to where the Owner approved (for example, the Owner's comment on the pull request that adds the exception), and the pull-request review must check it. A technical control (CODEOWNERS with required review) is a repository-settings decision for the Owner.
 - An exception that matches no current advisory produces a warning so that it can be removed.
 - The register is empty at introduction. The `pnpm-workspace.yaml` overrides (for example SF-1) are remediations, not exceptions: they remove the vulnerable version instead of accepting it.
 
