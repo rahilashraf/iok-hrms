@@ -1036,11 +1036,12 @@ describe('organization and program structure (PostgreSQL)', () => {
           }).expect(201)
         ).body,
       );
+      // Far enough ahead to stay UPCOMING; a fixed near date turned CURRENT on that day.
       const second = programWorkLocationSchema.parse(
         (
           await call(admin, 'post', linkPath, {
             workLocationId: annex.id,
-            startDate: '2027-01-01',
+            startDate: '2099-01-01',
           }).expect(201)
         ).body,
       );
@@ -1115,7 +1116,7 @@ describe('organization and program structure (PostgreSQL)', () => {
       const all = programWorkLocationListResponseSchema.parse(
         (await call(owner, 'get', linkPath).expect(200)).body,
       );
-      expect(all.items.map((l) => l.startDate)).toEqual(['2027-01-01', '2026-04-01', '2026-01-01']);
+      expect(all.items.map((l) => l.startDate)).toEqual(['2099-01-01', '2026-04-01', '2026-01-01']);
 
       // History is immutable apart from ending once.
       await expect(
