@@ -602,6 +602,16 @@ test('custom PIN: Owner only; typed twice; trivial, mismatched and reason-carryi
     keys.rows.map(() => ({ replay: 'refused' })),
   );
   expect(JSON.stringify(keys.rows)).not.toContain(pin);
+  // And no stored response anywhere holds the PIN as a value of its own (a whole string or
+  // number), which is how a leaked PIN would be stored; a substring scan of the whole table
+  // is not used because unrelated UUIDs and values contain any 4 digits by chance.
+  const anywhere = await db().query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM idempotency_keys k,
+            jsonb_path_query(k.response_body, 'strict $.**') v
+      WHERE v = to_jsonb($1::text) OR v = to_jsonb($2::int)`,
+    [pin, Number(pin)],
+  );
+  expect(anywhere.rows[0]?.n).toBe(0);
 });
 
 test('MFA is required, and a grant revoked mid-session is refused by the API', async ({ page }) => {
