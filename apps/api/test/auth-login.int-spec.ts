@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
 import { authSessionResponseSchema, problemDetailsSchema } from '@iok/contracts';
@@ -183,22 +183,48 @@ describe('POST /api/v1/auth/login', () => {
     });
 
     it('takes comparable time for unknown accounts and wrong passwords', async () => {
-      const active = await createTestUser(app);
+      // SF-2 (docs/phase-1/SF-2-LOGIN-TIMING.md): 15 interleaved samples per path after an
+      // untimed warm-up, so a single runner stall cannot move a median. Each account takes at
+      // most 5 wrong passwords (the lockout threshold), so every sample runs the real
+      // wrong-password path, including the attempt that locks the account.
+      const accounts = [
+        await createTestUser(app),
+        await createTestUser(app),
+        await createTestUser(app),
+      ];
+      const warmUp = await createTestUser(app);
       const time = async (body: object) => {
         const started = performance.now();
-        await login(body);
-        return performance.now() - started;
+        const res = await login(body);
+        const elapsed = performance.now() - started;
+        // A sample that is not the ordinary refusal (e.g. 429) would measure a different path.
+        expect(res.status).toBe(401);
+        expect(res.body).toMatchObject({ code: 'INVALID_CREDENTIALS' });
+        return elapsed;
       };
       const median = (values: number[]) =>
         values.sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 0;
+
+      await time({ email: `ghost.warm.${randomUUID()}@example.test`, password: WRONG_PASSWORD });
+      await time({ email: warmUp.email, password: WRONG_PASSWORD });
+
       const unknown: number[] = [];
       const wrong: number[] = [];
-      for (let i = 0; i < 5; i++) {
-        unknown.push(await time({ email: `ghost.${i}@example.test`, password: WRONG_PASSWORD }));
-        wrong.push(await time({ email: active.email, password: WRONG_PASSWORD }));
+      for (let i = 0; i < 15; i++) {
+        unknown.push(
+          await time({
+            email: `ghost.${i}.${randomUUID()}@example.test`,
+            password: WRONG_PASSWORD,
+          }),
+        );
+        wrong.push(
+          await time({ email: accounts[Math.floor(i / 5)]?.email, password: WRONG_PASSWORD }),
+        );
       }
       const ratio = median(unknown) / median(wrong);
-      // Both paths run one Argon2 verification; generous bounds absorb CI noise.
+      // Both paths run one Argon2 verification with the same parameters; the wrong-password path
+      // also claims the attempt (one UPDATE), so the ratio sits a little below 1. The bounds are
+      // unchanged.
       expect(ratio).toBeGreaterThan(0.33);
       expect(ratio).toBeLessThan(3);
     });
