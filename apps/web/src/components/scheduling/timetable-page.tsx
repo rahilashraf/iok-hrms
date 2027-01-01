@@ -20,6 +20,7 @@ import { EmptyState, PageHeading, Spinner, StatusBadge } from '@/components/ui/f
 import { Field } from '@/components/ui/field';
 import { Select } from '@/components/ui/select';
 import { TextArea } from '@/components/ui/textarea';
+import { useOrganizationReference } from '@/components/workforce/reference';
 import { ErrorWithReload, useAction } from '@/components/workforce/ui';
 import { apiRequest } from '@/lib/api-client';
 import { cx } from '@/lib/cx';
@@ -30,6 +31,7 @@ import {
   type CellEdit,
   cellChange,
   cellKey,
+  cellLocation,
   columnKey,
   datesFrom,
   daysBetween,
@@ -1061,8 +1063,12 @@ function ReviewDialog({
   onReload: () => void;
 }) {
   const action = useAction();
+  const reference = useOrganizationReference();
   const [reason, setReason] = useState('');
+  const [location, setLocation] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const locations = reference.data?.workLocations ?? [];
+  const locationName = (id: string) => locations.find((l) => l.id === id)?.name ?? 'Work location';
   const sorted = [...changed].sort(
     (a, b) =>
       a.localDate.localeCompare(b.localDate) ||
@@ -1104,6 +1110,7 @@ function ReviewDialog({
         congregationKey: e.column.congregationKey,
         localStartTime: e.localStartTime,
         localEndTime: e.localEndTime,
+        ...cellLocation(e, slot, location),
         holderMode: e.holderMode,
         holders: e.holders.map((assignmentId) => {
           const h = keep.get(assignmentId);
@@ -1197,9 +1204,12 @@ function ReviewDialog({
                 slot && slot.status !== 'CANCELLED'
                   ? `${slot.localStartTime}–${slot.localEndTime} · ${holderText(liveHolders(slot), names, slot.unstaffed === null)}`
                   : 'Empty';
+              const placed = cellLocation(e, slot, location).workLocationId;
               const after = e.cancelled
                 ? 'Cancelled'
-                : `${e.localStartTime}–${e.localEndTime} · ${holderText(e.holders, names)}`;
+                : `${e.localStartTime}–${e.localEndTime} · ${holderText(e.holders, names)}${
+                    placed ? ` · ${locationName(placed)}` : ''
+                  }`;
               return (
                 <tr key={cellKey(e.localDate, e.column)} className="border-t border-line align-top">
                   <td className="px-3 py-2 text-ink">
@@ -1215,6 +1225,19 @@ function ReviewDialog({
           </tbody>
         </table>
       </div>
+      {reference.available &&
+      sorted.some((e) => cellChange(e, slots.get(cellKey(e.localDate, e.column))) === 'new') ? (
+        <Select
+          label="Work location for new slots"
+          hint="Applies to new slots only; existing slots keep their location. A presence duty (such as a Salah) is covered automatically only by a clock-in at a kiosk of the same location."
+          value={location}
+          onChange={(e) => setLocation(e.target.value)}
+          options={[
+            { value: '', label: 'No location' },
+            ...locations.map((l) => ({ value: l.id, label: l.name })),
+          ]}
+        />
+      ) : null}
       <TextArea
         label="Reason"
         hint="For example, “Ramadan timetable”. Recorded with each change."

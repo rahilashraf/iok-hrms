@@ -494,6 +494,20 @@ export function cellChange(edit: CellEdit, slot: TimetableSlot | undefined): Cel
   return 'unchanged';
 }
 
+/**
+ * Imam PRESENCE exception (D3): the work location sent for a timetable cell. Only a NEW slot
+ * (none loaded, or the loaded one cancelled) takes the chosen location; an existing slot's
+ * location is never sent, so it is kept as it is (no reinterpretation of existing duties).
+ * `location` empty: nothing is sent (a new slot has no location).
+ */
+export function cellLocation(
+  edit: CellEdit,
+  slot: TimetableSlot | undefined,
+  location: string,
+): { workLocationId?: string } {
+  return location !== '' && cellChange(edit, slot) === 'new' ? { workLocationId: location } : {};
+}
+
 export const CELL_CHANGE_LABEL: Record<CellChange, string> = {
   new: 'New slot',
   time: 'Time changed',

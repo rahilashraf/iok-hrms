@@ -4,6 +4,7 @@ import {
   addDays,
   type CellEdit,
   cellChange,
+  cellLocation,
   dutyState,
   dutyStateLabel,
   isDate,
@@ -172,6 +173,18 @@ describe('timetable diff (display only)', () => {
     expect(cellChange(edit({ cancelled: true }), slot)).toBe('cancel');
     expect(cellChange(edit({}), undefined)).toBe('new');
     expect(cellChange(edit({ cancelled: true }), undefined)).toBe('unchanged');
+  });
+
+  it('sends a work location for new slots only; existing slots keep theirs (Imam D3)', () => {
+    const loc = '00000000-0000-4000-8000-00000000000a';
+    expect(cellLocation(edit({}), undefined, loc)).toEqual({ workLocationId: loc });
+    expect(cellLocation(edit({}), { ...slot, status: 'CANCELLED' }, loc)).toEqual({
+      workLocationId: loc,
+    });
+    expect(cellLocation(edit({}), undefined, '')).toEqual({});
+    expect(cellLocation(edit({}), slot, loc)).toEqual({});
+    expect(cellLocation(edit({ localStartTime: '13:20' }), slot, loc)).toEqual({});
+    expect(cellLocation(edit({ cancelled: true }), undefined, loc)).toEqual({});
   });
 });
 
