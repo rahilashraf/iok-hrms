@@ -17,6 +17,7 @@ import { legacyPerson, nextEmployeeId } from './support/employee-ids.js';
 import { fixtureLink } from './support/scoped-world.js';
 import { signIn } from './support/identity.js';
 import { workClient } from './support/work.js';
+import { syntheticLetters } from './support/markers.js';
 
 /**
  * The permanent employee ID (Owner decisions ID-1 to ID-5, 2026-12-25; EMPLOYEE-ID.md): the
@@ -66,10 +67,7 @@ describe('employee ID (PostgreSQL)', () => {
     expect(body.code).toBe(code);
     return body;
   }
-  const family = () =>
-    `Emp${randomUUID()
-      .replace(/[^a-f]/g, '')
-      .slice(0, 8)}`;
+  const family = () => `Emp${syntheticLetters()}`;
   async function create(actor: Actor, employeeId: string, extra: object = {}) {
     return call(actor, 'post', '/people', {
       legalGivenNames: 'Yusuf',

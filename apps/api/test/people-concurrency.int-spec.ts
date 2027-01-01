@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import {
   personCreatedResponseSchema,
@@ -13,6 +12,7 @@ import { PrismaService } from '../src/prisma/prisma.service.js';
 import { httpServer, startApp, testConfig } from './helpers.js';
 import { type Actor, actorWith, actorWithPermissions } from './support/access.js';
 import { nextEmployeeId } from './support/employee-ids.js';
+import { syntheticLetters } from './support/markers.js';
 
 /**
  * Batch 2.3 interleavings. Person mutations take the access-control lock SHARED and re-read
@@ -67,10 +67,7 @@ describe('people concurrency (PostgreSQL)', () => {
   };
   const codeOf = (res: request.Response) =>
     res.status >= 400 ? problemDetailsSchema.parse(JSON.parse(res.text)).code : String(res.status);
-  const surname = () =>
-    `Race${randomUUID()
-      .replace(/[^a-f]/g, '')
-      .slice(0, 8)}`;
+  const surname = () => `Race${syntheticLetters()}`;
 
   async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
     return Promise.race([
