@@ -277,3 +277,67 @@ Same burst, floor 0 against a floor that actually holds. With a 300 ms floor the
 **New input from §7:** the aggregated `LoginFailureFloor` overrun warnings are a natural signal for D. A burst of overruns is what the saturation residual in §7.5 would look like.
 
 Nothing of D is implemented in this branch.
+
+## 9. Accepted residual: timing difference under saturation (Owner decision 2027-01-01)
+
+**Decision.**
+
+- Keep the start-up dummy-hash precomputation (§5) and the failed sign-in response floor (§7).
+- **Accept** the high-concurrency timing difference (§7.5) as a documented residual risk for now.
+- Do **not** add a concurrency limiter or equalised database writes (option B) at this stage.
+- Authentication alerting (option D, §8) stays a separate tracked follow-up.
+
+**Review findings recorded with this acceptance:**
+
+- The independent focused security review found no Blocker or High issue.
+- Its Medium (M1) is this residual, which existed before this branch.
+- Its Lows are recorded here as follow-ups:
+  - L1: no test guards against the wait being moved inside a database transaction;
+  - L2: two timing assertions may be tight on slow runners;
+  - L3: the first request after a process start can exceed the floor;
+  - I3: the kiosk PIN path was not assessed in depth.
+
+**9.1 When the difference re-appears**
+
+- When refusals take longer than the floor, because Argon2 (libuv thread pool) and the database pool are saturated by concurrent admitted sign-in attempts.
+- Measured on a 4 vCPU sandbox: equalised up to about 25 concurrent refusals; from about 50, the gap returns and queueing widens it (200 concurrent: unknown p50 679 ms, wrong password p50 1618 ms).
+- Production has different CPU and pool sizes, so the threshold there is **UNVERIFIED**. It may be lower on a smaller instance.
+- Also at the first request after a process start (about 320 ms against the 300 ms floor). No path dependence was seen in the small sample.
+
+**9.2 Account-enumeration exposure**
+
+- What leaks: whether an email belongs to an **existing active account** (unknown or unavailable accounts finish sooner than locked and wrong-password ones). Nothing else leaks: no password, no account detail, no session.
+- Status codes, bodies and headers are identical on every refusal path, so timing under saturation is the only signal.
+- To use it, an attacker must keep the server saturated while sampling, which needs many source IPs (see §9.3). Each sample is also a failed sign-in against the targeted account.
+- While that happens, sign-in slows for everyone, overrun warnings are logged, and the failed sign-ins appear in the audit log.
+- Current assessment: **Low** (not zero) for this deployment, with 8 employees and public staff emails. Attackers can often confirm account existence from public information anyway.
+
+**9.3 Existing rate-limiter protections and their limits**
+
+- **Protections:**
+  - per IP: 50 admitted sign-in attempts per 15 minutes;
+  - per account (email, whether or not it exists): 10 per 15 minutes;
+  - global per-IP request limit: 300 per minute;
+  - the 429 decision is made before any account lookup, is the same for every email, and is not delayed;
+  - lockout after repeated wrong passwords.
+- **Limits:**
+  - the counters are in memory in one process (they reset on restart and are not shared if the API is ever scaled out);
+  - a distributed source (many IPs) multiplies the per-IP budget;
+  - the per-account limit caps samples per target email but not the number of target emails;
+  - nothing limits the number of sign-ins in progress at once.
+
+**9.4 Mitigation options (not implemented)**
+
+1. A bound on sign-ins in progress: an in-process semaphore taken before any account lookup, sized near the Argon2 thread pool. Queueing then becomes the same on every path.
+2. Option B: equal database work on every refusal path (for example, a matching write on the unknown-account path).
+3. A higher floor, at the cost of slower refusals for real users (2000 ms hides the 200-concurrent case).
+4. Option D: detection and alerting on bursts of refusals and overruns (§8).
+5. Pre-warming the database pool at start-up (addresses the first-request overrun only). The API currently connects lazily by design, so this would change that behaviour.
+
+**9.5 Reassessment requirement**
+
+- Reassess this residual **after Imam attendance (Stage 1) and the January attendance exports are operational**, and no later than the Phase 1 closure review. At that point, decide between options 1, 2 and 4 above, or renewed acceptance.
+- Reassess immediately if any of the following happens:
+  - overrun warnings appear in production logs outside deployments;
+  - the API is scaled to more than one instance;
+  - sign-in is opened to a larger user population.
