@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { KioskPresenceChoice } from '@iok/contracts';
 import { KIOSK_PRESENCE_CHOICES_MAX } from '@iok/contracts';
 import { contextAt } from '../attendance/assignment-context.js';
+import { coverageFor } from './presence-coverage.js';
 import {
   loadPolicyFacts,
   type PolicyFacts,
@@ -317,6 +318,8 @@ export async function presenceChoices(
       WHERE s.id = ANY(${slotIds}::uuid[])`;
     for (const r of rows) slots.set(r.id, { series: r.series, congregation: r.congregation });
   }
+  // Imam PRESENCE exception (D4 option A): whether a TIMED session already covers each duty.
+  const covered = await coverageFor(reader, personId, shown, now);
   return shown.map((r) => {
     const slot = r.slotId ? slots.get(r.slotId) : undefined;
     return {
@@ -327,6 +330,7 @@ export async function presenceChoices(
       startAt: r.anchorStart.toISOString(),
       endAt: r.anchorEnd.toISOString(),
       withinWindow: withinWindow(r, now),
+      alreadyCovered: covered.has(r.occurrenceId),
     };
   });
 }

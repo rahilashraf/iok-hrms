@@ -423,6 +423,7 @@ describe('responsibility check-ins (PostgreSQL)', () => {
           startAt: new Date(at(date, '13:15')).toISOString(),
           endAt: new Date(at(date, '13:45')).toISOString(),
           withinWindow: true,
+          alreadyCovered: false,
         },
       ]);
       const now = clock.now();

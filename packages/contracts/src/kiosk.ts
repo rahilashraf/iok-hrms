@@ -424,6 +424,12 @@ export const kioskPresenceChoiceSchema = z.strictObject({
   startAt: isoDateTime,
   endAt: isoDateTime,
   withinWindow: z.boolean(),
+  /**
+   * Imam PRESENCE exception (D4 option A, 2027-01-01): the duty is already satisfied by the
+   * Person's own open clock-in at this duty's location (in progress at its scheduled start, not
+   * on a break). Confirming is still allowed and counted once.
+   */
+  alreadyCovered: z.boolean(),
 });
 export type KioskPresenceChoice = z.infer<typeof kioskPresenceChoiceSchema>;
 

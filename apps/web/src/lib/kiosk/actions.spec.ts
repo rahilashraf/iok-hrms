@@ -121,6 +121,7 @@ describe('messages', () => {
       startAt: '2027-01-04T18:15:00Z',
       endAt: '2027-01-04T18:45:00Z',
       withinWindow: true,
+      alreadyCovered: false,
     };
     expect(presenceLabel({ ...base, label: 'Dhuhr', slotLabel: 'x', congregation: null })).toBe(
       'Dhuhr',
