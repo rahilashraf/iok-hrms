@@ -31,10 +31,15 @@ export const TEST_ENV: NodeJS.ProcessEnv = {
  * suites preview many times as one user under a clock that does not advance. The limit itself is
  * covered with its approved values by `preview-rate-limit.int-spec.ts`; the concurrency cap keeps
  * its default (1) everywhere. A suite or the environment can still set either value.
+ *
+ * SF-2 option A: the failed sign-in floor (default 300 ms) is lowered to 20 ms here, because
+ * suites refuse many sign-ins. The mechanism is still exercised on every refusal; its default
+ * value is covered by `auth-login-floor.int-spec.ts`, which also tests 300 ms.
  */
 export function testConfig(overrides: NodeJS.ProcessEnv = {}): AppConfig {
   return loadConfig({
     PREVIEW_RATE_LIMIT_MAX: '1000',
+    LOGIN_FAILURE_MIN_MS: '20',
     ...process.env,
     ...TEST_ENV,
     NODE_ENV: 'test',

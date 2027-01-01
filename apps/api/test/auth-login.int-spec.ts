@@ -21,7 +21,14 @@ describe('POST /api/v1/auth/login', () => {
 
   beforeAll(async () => {
     app = await startApp(
-      testConfig({ LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000', LOGIN_RATE_LIMIT_PER_IP: '10000' }),
+      // SF-2 option A: the failed sign-in floor is off here, so the timing test below keeps
+      // measuring the underlying per-path work (it would otherwise mostly measure the floor).
+      // The floor is covered by auth-login-floor.int-spec.ts.
+      testConfig({
+        LOGIN_RATE_LIMIT_PER_ACCOUNT: '1000',
+        LOGIN_RATE_LIMIT_PER_IP: '10000',
+        LOGIN_FAILURE_MIN_MS: '0',
+      }),
     );
     prisma = app.get(PrismaService);
   });

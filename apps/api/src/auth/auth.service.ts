@@ -10,6 +10,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AuditThrottle } from './audit-throttle.js';
 import type { AuthContext, AuthenticatedUser } from './auth-context.js';
+import { LoginFailureFloor } from './login-failure-floor.js';
 import { LoginProtection } from './login-protection.js';
 import { PasswordHasher } from './password/password-hasher.js';
 import { PasswordPolicy } from './password/password-policy.js';
@@ -63,6 +64,7 @@ export class AuthService {
     private readonly protection: LoginProtection,
     private readonly mfa: MfaService,
     private readonly clock: Clock,
+    private readonly failureFloor: LoginFailureFloor,
   ) {
     this.passwordChangeLimiter = new FixedWindowRateLimiter(clock, 5, 15 * 60_000);
   }
@@ -71,11 +73,30 @@ export class AuthService {
    * Password sign-in. Every failure path costs one Argon2 verification and ends in the same
    * INVALID_CREDENTIALS response, so neither the message nor the timing distinguishes an
    * unknown email, an inactive or locked account, or a wrong password.
+   *
+   * SF-2 option A: once the rate limiter has admitted the attempt, every outcome other than a
+   * session or an MFA challenge is held until at least `LOGIN_FAILURE_MIN_MS` after the attempt
+   * started, which hides the remaining few-millisecond difference in database work between the
+   * paths. 429 is decided before any account lookup, is the same for every email, and is not
+   * held; neither are successful sign-ins.
    */
   async login(input: LoginRequest, presentedToken: string | undefined): Promise<LoginResult> {
+    const startedAt = this.failureFloor.start();
     const email = normalizeEmail(input.email);
     this.protection.enforceRateLimits(getRequestContext()?.ipAddress, email);
+    try {
+      return await this.verifyAndSignIn(email, input, presentedToken);
+    } catch (error) {
+      await this.failureFloor.hold(startedAt);
+      throw error;
+    }
+  }
 
+  private async verifyAndSignIn(
+    email: string,
+    input: LoginRequest,
+    presentedToken: string | undefined,
+  ): Promise<LoginResult> {
     const user = await this.prisma.user.findUnique({
       where: { email },
       select: {
