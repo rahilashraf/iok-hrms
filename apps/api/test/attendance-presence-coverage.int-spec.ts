@@ -473,9 +473,10 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
       const date = nextDay();
       const m = await member({ office: true });
       const control = await member({ office: true }); // the same day at the other campus
+      const salahOf = new Map<string, string>();
       for (const x of [m, control]) {
         await officeDuty(x.office!, date, '09:00', '17:00');
-        await salah(x.masjid, date, '13:15', '13:45');
+        salahOf.set(x.id, (await salah(x.masjid, date, '13:15', '13:45')).id);
         await authorizeOverlap(x);
       }
       await publish(office, date);
@@ -504,25 +505,23 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
       await recomputeAll();
       let view = await dayView(m.id, date);
       expect(view.presence).toEqual([]);
+      const openSession = await prisma.timedSession.findFirstOrThrow({
+        where: { personId: m.id },
+      });
       expect(view.presenceCoverage).toEqual([
         {
-          occurrenceId: expect.any(String),
+          occurrenceId: salahOf.get(m.id),
           scheduledStartAt: new Date(at(date, '13:15')).toISOString(),
           provisional: true,
           directlyConfirmed: false,
           session: {
-            startAt: expect.any(String),
+            startAt: openSession.startAt.toISOString(),
             endAt: null,
             status: 'OPEN',
             workLocationId: hall,
           },
         },
       ]);
-      expect(Date.parse(view.presenceCoverage[0]!.session!.startAt)).toBe(
-        (
-          await prisma.timedSession.findFirstOrThrow({ where: { personId: m.id } })
-        ).startAt.getTime(),
-      );
       expect((await dayView(control.id, date)).presenceCoverage).toEqual([]);
 
       moveTo(at(date, '17:05'));
@@ -533,8 +532,11 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
       expect(view.presenceCoverage).toHaveLength(1);
       expect(view.presenceCoverage[0]).toMatchObject({
         provisional: false,
-        session: { status: 'CLOSED', endAt: expect.any(String) },
+        session: { status: 'CLOSED' },
       });
+      expect(view.presenceCoverage[0]!.session!.endAt).toBe(
+        new Date(at(date, '17:05')).toISOString(),
+      );
       expect(await prompts(m.id)).toEqual([]);
 
       // D7: coverage adds nothing. Same time, same allocations and totals as the control Person
