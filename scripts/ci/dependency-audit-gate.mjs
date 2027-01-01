@@ -7,7 +7,10 @@
 // Rules (docs/CI.md, "Dependency audit gate"):
 // - A high or critical production advisory fails the build unless a valid exception in
 //   security/dependency-audit-exceptions.json covers it exactly: same advisory, same package and
-//   every installed vulnerable version listed, Owner-approved, and not expired.
+//   every installed vulnerable version listed, same severity, Owner-approved, with a named
+//   accountable owner, exposure, mitigation and remediation plan, and not expired. An exception
+//   lasts at most 30 days from its approval and is never renewed automatically: extending it
+//   needs a new Owner approval (a new date) in a reviewed change.
 // - Low and moderate advisories are reported, never discarded, and do not fail the build.
 // - The gate fails closed: an audit that cannot run, output that cannot be parsed or is
 //   inconsistent (including metadata counts that differ from the advisories listed, which is
@@ -31,12 +34,18 @@ const EXCEPTION_KEYS = [
   'versions',
   'severity',
   'exposure',
-  'justification',
+  'mitigation',
+  'remediationPlan',
+  'accountableOwner',
   'ownerApproval',
   'reviewDate',
   'expires',
 ];
 const APPROVAL_KEYS = ['approvedBy', 'date', 'reference'];
+export const MAX_EXCEPTION_DAYS = 30;
+// Text fields are checked for presence, not quality: quality is the Owner's approval and the
+// pull-request review. Obvious placeholders are refused so an empty form cannot pass.
+const PLACEHOLDERS = new Set(['n/a', 'na', 'none', 'tbd', 'todo', 'tba', '-', '?', '...', 'x']);
 // npm package name, optionally scoped. Names are compared exactly when matching.
 const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/i;
 
@@ -53,7 +62,13 @@ function isDate(value) {
 }
 
 function nonEmptyText(value) {
-  return typeof value === 'string' && value.trim().length >= 3;
+  if (typeof value !== 'string') return false;
+  const text = value.trim();
+  return text.length > 0 && !PLACEHOLDERS.has(text.toLowerCase().replace(/\.$/, ''));
+}
+
+function daysBetween(from, to) {
+  return (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
 }
 
 /** Validate the exception register strictly. Any problem is fatal: the gate never guesses. */
@@ -91,7 +106,7 @@ export function parseExceptions(text, today) {
       throw new GateError(`${where}: versions must list exact installed versions`);
     }
     if (!SEVERITIES.includes(entry.severity)) throw new GateError(`${where}: unknown severity`);
-    for (const field of ['exposure', 'justification']) {
+    for (const field of ['exposure', 'mitigation', 'remediationPlan', 'accountableOwner']) {
       if (!nonEmptyText(entry[field])) throw new GateError(`${where}: ${field} is required`);
     }
     const approval = entry.ownerApproval;
@@ -114,6 +129,15 @@ export function parseExceptions(text, today) {
     }
     if (entry.reviewDate > entry.expires) {
       throw new GateError(`${where}: review date must not be after the expiry date`);
+    }
+    if (daysBetween(approval.date, entry.expires) > MAX_EXCEPTION_DAYS) {
+      throw new GateError(
+        `${where}: expires more than ${MAX_EXCEPTION_DAYS} days after its approval; ` +
+          'an extension needs a new Owner approval',
+      );
+    }
+    if (today > entry.expires) {
+      throw new GateError(`${where}: expired on ${entry.expires}; remove it or re-approve it`);
     }
     const key = `${entry.advisory}|${entry.package}`;
     if (seen.has(key)) throw new GateError(`${where}: duplicate exception for ${key}`);
@@ -363,10 +387,12 @@ function selfTest() {
     versions: ['1.0.0'],
     severity: 'high',
     exposure: 'Installed, never loaded (synthetic).',
-    justification: 'No patched release exists yet (synthetic).',
+    mitigation: 'Code path not reachable in production (synthetic).',
+    remediationPlan: 'Upgrade when the patched release ships (synthetic).',
+    accountableOwner: 'Synthetic Owner',
     ownerApproval: { approvedBy: 'Owner', date: '2027-01-01', reference: 'synthetic-ref' },
-    reviewDate: '2027-02-01',
-    expires: '2027-03-01',
+    reviewDate: '2027-01-20',
+    expires: '2027-01-31',
     ...overrides,
   });
   const register = (...entries) => JSON.stringify({ version: 1, exceptions: entries });
@@ -394,17 +420,23 @@ function selfTest() {
   const one = audit([advisory(ID_A, 'synthetic-pkg', 'high', '1.0.0')]);
   expect(gate(one, 1, register(exception())).blocked === 0, 'valid exception covers the advisory');
   expect(
-    gate(one, 1, register(exception()), '2027-03-01').blocked === 0,
-    'exception is valid through its expiry date',
+    gate(one, 1, register(exception()), '2027-01-31').blocked === 0,
+    'exception is valid through its expiry date (exactly 30 days after approval)',
   );
   expect(
-    gate(one, 1, register(exception()), '2027-02-15').warnings.some((w) => /review date/.test(w)),
+    gate(one, 1, register(exception()), '2027-01-25').warnings.some((w) => /review date/.test(w)),
     'past review date warns',
   );
   // Expired, or mismatched advisory, package, version or severity: no bypass.
-  expect(
-    gate(one, 1, register(exception()), '2027-03-02').blocked === 1,
-    'expired exception blocks',
+  throws(
+    () => gate(one, 1, register(exception()), '2027-02-01'),
+    /expired on 2027-01-31/,
+    'an expired exception fails the gate, matched or not',
+  );
+  throws(
+    () => gate(audit([]), 0, register(exception()), '2027-02-01'),
+    /expired/,
+    'an expired unused exception also fails the gate',
   );
   expect(
     gate(one, 1, register(exception({ advisory: ID_B }))).blocked === 1,
@@ -510,8 +542,22 @@ function selfTest() {
     /unknown keys/,
     'extra key',
   );
-  const { justification: _j, ...withoutJustification } = exception();
-  bad(withoutJustification, /missing justification/, 'missing justification');
+  for (const field of ['accountableOwner', 'mitigation', 'remediationPlan', 'exposure']) {
+    const { [field]: _omitted, ...without } = exception();
+    bad(without, new RegExp(`missing ${field}`), `missing ${field}`);
+  }
+  bad(exception({ justification: 'old field' }), /unknown keys/, 'retired justification field');
+  bad(exception({ mitigation: 'N/A' }), /mitigation/, 'placeholder mitigation');
+  bad(exception({ remediationPlan: 'tbd' }), /remediationPlan/, 'placeholder remediation plan');
+  bad(exception({ accountableOwner: '  ' }), /accountableOwner/, 'blank accountable owner');
+  bad(exception({ expires: '2027-02-01', reviewDate: '2027-01-20' }), /30 days/, '31-day lifetime');
+  bad(
+    exception({
+      ownerApproval: { approvedBy: 'Owner', date: '2026-12-01', reference: 'synthetic-ref' },
+    }),
+    /30 days/,
+    'no renewal without a new approval date',
+  );
   bad(exception({ extra: 1 }), /unknown keys/, 'unknown exception key');
   bad(exception({ advisory: 'CVE-2026-0001' }), /GHSA/, 'non-GHSA advisory');
   bad(exception({ versions: [] }), /versions/, 'empty versions');
@@ -532,7 +578,7 @@ function selfTest() {
     'future approval',
   );
   bad(
-    exception({ reviewDate: '2027-04-01' }),
+    exception({ reviewDate: '2027-01-31', expires: '2027-01-30' }),
     /review date must not be after/,
     'review after expiry',
   );
