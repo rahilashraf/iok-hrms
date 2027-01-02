@@ -51,6 +51,12 @@ export interface CoverageSession {
   readonly voidedAt: number | null;
   /** When it became UNRESOLVED (the detection marker's instant; null otherwise). */
   readonly unresolvedAt: number | null;
+  /**
+   * When its clock-out was recorded (the end event's `received_at`; null while it has none). A
+   * backdated manual clock-out or an accepted missing punch closes an OPEN or UNRESOLVED session
+   * in place, so this, not `end`, tells what the session was at an earlier instant.
+   */
+  readonly closedAt: number | null;
 }
 
 /** What a duty needs from its responsibility: the anchor instant and the duty's location. */
@@ -147,11 +153,25 @@ export function coverageOf(
 }
 
 /**
+ * The state session `s` had at instant `c`: CLOSED once its clock-out was recorded (a clock-out
+ * with no recorded instant counts as recorded then), else UNRESOLVED once detected, else OPEN.
+ */
+function stateAt(s: CoverageSession, c: number): Exclude<CoverageSession['status'], 'VOID'> {
+  if (s.end !== null && (s.closedAt === null || s.closedAt <= c)) return 'CLOSED';
+  if (s.unresolvedAt !== null && s.unresolvedAt <= c) return 'UNRESOLVED';
+  return 'OPEN';
+}
+
+/**
  * D6 (re-raise after a reviewer closed the prompt): whether some session covered `duty` when the
- * prompt was closed at `closedAt` and has since lost that coverage — it was voided (a correction
- * replaces a session by voiding it) or became UNRESOLVED after `closedAt`. The session is judged
- * with the state it had then: live, and OPEN (provisional) if it became UNRESOLVED later. A
- * session written after `closedAt` was not the reviewer's evidence and is never considered.
+ * prompt was closed at `closedAt` and has since lost that coverage:
+ * - it was voided after `closedAt` (a correction replaces a session by voiding it);
+ * - it became UNRESOLVED after `closedAt` (a forgotten clock-out);
+ * - it was closed in place after `closedAt` (a backdated manual clock-out or an accepted missing
+ *   punch on an OPEN or UNRESOLVED session), so its provisional coverage then no longer holds.
+ * The session is judged with the state it had at `closedAt` (`stateAt`). A session written after
+ * `closedAt` was not the reviewer's evidence and is never considered. The caller checks that the
+ * duty is not covered now.
  */
 export function coverageRemovedSince(
   duty: CoverageDuty,
@@ -163,25 +183,21 @@ export function coverageRemovedSince(
   const c = closedAt.getTime();
   return sessions.some((s) => {
     if (s.createdAt > c) return false;
-    if (s.voidedAt !== null && s.voidedAt > c) {
-      const then =
-        s.end !== null
-          ? 'CLOSED'
-          : s.unresolvedAt !== null && s.unresolvedAt <= c
-            ? 'UNRESOLVED'
-            : 'OPEN';
-      return sessionCovers(s, then, t, location, c);
+    if (s.status === 'VOID') {
+      return (
+        s.voidedAt !== null && s.voidedAt > c && sessionCovers(s, stateAt(s, c), t, location, c)
+      );
     }
-    if (s.status === 'UNRESOLVED' && s.unresolvedAt !== null && s.unresolvedAt > c) {
-      return sessionCovers(s, 'OPEN', t, location, c);
-    }
-    return false;
+    const then = stateAt(s, c);
+    if (then === s.status) return false;
+    return sessionCovers(s, then, t, location, c);
   });
 }
 
 /**
- * The Person's sessions whose recorded extent (clock-in to clock-out, or to the horizon while
- * there is none) contains any of `instants`, with the clock-in kiosk's work location and the
+ * The Person's sessions whose possible extent (clock-in to the later of the clock-out and the
+ * horizon, so a session closed in place before an instant is still loaded for the D6
+ * re-evaluation) contains any of `instants`, with the clock-in kiosk's work location and the
  * recorded breaks. One indexed statement (`timed_sessions_person_idx`). VOID sessions are
  * included only with `includeVoid` (the D6 re-raise check); `coverageOf` never counts them.
  */
@@ -205,12 +221,13 @@ export async function loadCoverageSessions(
       created_at: Date;
       voided_at: Date | null;
       unresolved_at: Date | null;
+      closed_at: Date | null;
       breaks: { s: string; e: string | null }[];
     }[]
   >`
     SELECT s.id, s.status::text AS status, s.start_at, s.end_at, s.horizon_at,
            ds.work_location_id AS start_location, s.created_at, s.voided_at,
-           ue.occurred_at AS unresolved_at,
+           ue.occurred_at AS unresolved_at, ee.received_at AS closed_at,
            coalesce((SELECT json_agg(json_build_object(
                        's', to_char(b.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                        'e', to_char(b.end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
@@ -220,9 +237,10 @@ export async function loadCoverageSessions(
     JOIN attendance_events es ON es.id = s.start_event_id
     LEFT JOIN kiosk_devices ds ON ds.id = es.device_id
     LEFT JOIN attendance_events ue ON ue.id = s.unresolved_event_id
+    LEFT JOIN attendance_events ee ON ee.id = s.end_event_id
     WHERE s.person_id = ${personId}::uuid
       AND s.start_at <= ${hi}::timestamptz
-      AND coalesce(s.end_at, s.horizon_at) >= ${lo}::timestamptz
+      AND greatest(coalesce(s.end_at, s.horizon_at), s.horizon_at) >= ${lo}::timestamptz
       AND (${options.includeVoid === true} OR s.status <> 'VOID')
     ORDER BY s.start_at, s.id`;
   return rows.map((r) => ({
@@ -239,6 +257,7 @@ export async function loadCoverageSessions(
     createdAt: r.created_at.getTime(),
     voidedAt: r.voided_at ? r.voided_at.getTime() : null,
     unresolvedAt: r.unresolved_at ? r.unresolved_at.getTime() : null,
+    closedAt: r.closed_at ? r.closed_at.getTime() : null,
   }));
 }
 

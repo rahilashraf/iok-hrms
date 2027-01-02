@@ -29,6 +29,7 @@ const session = (over: Partial<CoverageSession> = {}): CoverageSession => ({
   createdAt: T - 60 * MIN,
   voidedAt: null,
   unresolvedAt: null,
+  closedAt: T + 60 * MIN,
   ...over,
 });
 const NOW = new Date(T + 120 * MIN);
@@ -171,6 +172,35 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     ).toBe(false);
     // A live session (still covering) is not a removal.
     expect(coverageRemovedSince(duty(), [session()], closedAt)).toBe(false);
+  });
+
+  it('D6: a session closed in place after the decision, before the start, is a removal (review H1)', () => {
+    const decided = new Date(T + 30 * MIN);
+    // OPEN at the decision (covering provisionally); a backdated clock-out recorded afterwards
+    // ends it before the start.
+    const backdated = session({ end: T - 15 * MIN, closedAt: T + 45 * MIN });
+    expect(coverageOf(duty(), [backdated], NOW)).toBeNull();
+    expect(coverageRemovedSince(duty(), [backdated], decided)).toBe(true);
+    // Already closed before the start at the decision: the reviewer did not rely on it.
+    expect(
+      coverageRemovedSince(
+        duty(),
+        [session({ end: T - 15 * MIN, closedAt: T + 10 * MIN })],
+        decided,
+      ),
+    ).toBe(false);
+    // UNRESOLVED at the decision (last evidence after the start) and closed in place later.
+    const resolved = session({
+      end: T - 15 * MIN,
+      closedAt: T + 45 * MIN,
+      unresolvedAt: T + 20 * MIN,
+      breaks: [{ start: T + 5 * MIN, end: T + 10 * MIN }],
+    });
+    expect(coverageRemovedSince(duty(), [resolved], decided)).toBe(true);
+    // A session closed after the decision that still covers is not a removal by itself (the
+    // caller only asks when the duty is not covered now), and OPEN at the decision before the
+    // start had passed covered nothing.
+    expect(coverageRemovedSince(duty(), [backdated], new Date(T - 1))).toBe(false);
   });
 
   it('DST: instants are absolute; the spring-forward day changes nothing', () => {

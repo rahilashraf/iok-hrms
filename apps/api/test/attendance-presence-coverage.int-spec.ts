@@ -869,6 +869,88 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
       expect(p[1]!.dedupeKey).toBe(`${p[0]!.dedupeKey}:R:${p[0]!.id}`);
     });
 
+    it('a backdated clock-out that ends an open session before the start raises the prompt once (review H1)', async () => {
+      const date = nextDay();
+      const m = await member({ office: true });
+      const dhuhr = await salah(m.masjid, date, '13:15', '13:45');
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      await act(m, 'CLOCK_IN');
+      // The window closes (13:25) while the session is open: provisionally covered, no prompt.
+      moveTo(at(date, '13:50'));
+      await detectAll();
+      await recomputeAll();
+      expect(await prompts(m.id)).toEqual([]);
+      const open = await prisma.timedSession.findFirstOrThrow({ where: { personId: m.id } });
+      expect(open.status).toBe('OPEN');
+      // The supervisor records the real departure, 13:00, from the paper sheet: the session is
+      // closed in place (not voided) before the start, so the provisional coverage is gone.
+      moveTo(at(date, '14:00'));
+      await manual(m.id, 'CLOCK_OUT', at(date, '13:00'));
+      await recomputeAll();
+      const closed = await prisma.timedSession.findFirstOrThrow({ where: { personId: m.id } });
+      expect(closed).toMatchObject({
+        id: open.id,
+        status: 'CLOSED',
+        endAt: new Date(at(date, '13:00')),
+      });
+      expect((await dayView(m.id, date)).presenceCoverage).toEqual([]);
+      let p = await prompts(m.id);
+      expect(p.map((x) => [x.occurrenceId, x.status, x.details])).toEqual([
+        [dhuhr.id, 'OPEN', { role: 'ORIGINAL', cause: 'TIMED_COVERAGE_REMOVED' }],
+      ]);
+      expect(p[0]!.dedupeKey).toMatch(
+        new RegExp(`^PRESENCE_NOT_CONFIRMED:${m.id}:${dhuhr.id}:[0-9a-f]+$`),
+      );
+      // Neither the job nor another recompute raises it again.
+      moveTo(at(date, '14:30'));
+      await detectAll();
+      await recomputeAll();
+      p = await prompts(m.id);
+      expect(p.map((x) => x.status)).toEqual(['OPEN']);
+    });
+
+    it("a recompute between the job's Person-day commit and its watermark advance still raises the prompt (review M2)", async () => {
+      const date = nextDay();
+      const m = await member({ office: true });
+      const dhuhr = await salah(m.masjid, date, '13:15', '13:45');
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      await act(m, 'CLOCK_IN');
+      // The job has caught up to 13:20, before the window closes (13:25).
+      moveTo(at(date, '13:20'));
+      await detectAll();
+      // Mid-chunk: the job examines and commits this Person-day for (13:20, 13:50] (covered, so no
+      // prompt) but has not yet moved its watermark past the window close.
+      moveTo(at(date, '13:50'));
+      const [w] = await prisma.$queryRaw<{ activated_at: Date; watermark: Date }[]>`
+        SELECT activated_at, watermark FROM attendance_job_watermarks
+        WHERE job = 'PRESENCE_NOT_CONFIRMED_DETECTION'`;
+      expect(w!.watermark).toEqual(new Date(at(date, '13:20')));
+      expect(
+        await jobs.presenceDetection.detectOne(
+          m.id,
+          date,
+          w!.activated_at,
+          w!.watermark,
+          new Date(at(date, '13:50')),
+        ),
+      ).toBe(0);
+      expect(await prompts(m.id)).toEqual([]);
+      moveTo(at(date, '14:00'));
+      await manual(m.id, 'CLOCK_OUT', at(date, '13:00'));
+      await recomputeAll();
+      let p = await prompts(m.id);
+      expect(p.map((x) => [x.occurrenceId, x.status, x.details])).toEqual([
+        [dhuhr.id, 'OPEN', { role: 'ORIGINAL' }],
+      ]);
+      // The job then completes the chunk: the same key, so still one prompt.
+      await detectAll();
+      await recomputeAll();
+      p = await prompts(m.id);
+      expect(p.map((x) => x.status)).toEqual(['OPEN']);
+    });
+
     it('a voided clock-in voids the session: the prompt is raised; a Person without timed evidence is untouched', async () => {
       const date = nextDay();
       const m = await member({ office: true });

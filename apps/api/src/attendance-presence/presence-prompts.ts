@@ -25,20 +25,28 @@ export const notConfirmedKey = (personId: string, r: PresenceResponsibility): st
  * so the prompt follows the evidence without a new job, queue or migration.
  *
  * A prompt is raised for a responsibility when ALL hold:
- * - the job has already examined it (its window closed at or before the job's watermark, and it
- *   started after the activation boundary) and its policy asks for the prompt: the derivation
- *   never raises a prompt the job has not yet had the chance to decide;
+ * - its window has closed, it started after the job's activation boundary, and its policy asks
+ *   for the prompt. The job's watermark is NOT required: the job commits each Person-day before
+ *   it advances the watermark for the whole chunk, so a recompute in between would otherwise see
+ *   an examined duty as unexamined and the prompt would be lost (review finding M2). The job and
+ *   the derivation raise under the same dedupe key, so neither raises it twice;
  * - no live (CONFIRMED or FLAGGED) confirmation exists;
  * - no live session covers it now (`coverageOf`);
- * - some session of the Person (live or VOID) spans its scheduled start: the re-evaluation is
- *   about TIMED coverage only, so a Person with no timed evidence there keeps the job's outcome;
+ * - some session of the Person (live or VOID) started at or before its scheduled start and could
+ *   have reached it (its clock-out or, if later, its horizon): the re-evaluation is about TIMED
+ *   coverage only, so a Person with no timed evidence there keeps the job's outcome. The horizon
+ *   keeps a session closed in place before the start (a backdated manual clock-out or an
+ *   accepted missing punch on an OPEN session, review finding H1) a candidate;
  * - no prompt for the occurrence is OPEN.
  * It is raised under the job's own dedupe key, so the job and the derivation never raise it
- * twice. If a reviewer already RESOLVED or DISMISSED that prompt (for example as obsolete once a
- * correction established coverage, D6), it is raised again only when coverage the reviewer could
- * rely on has been removed since (`coverageRemovedSince`: a session that covered it at the
- * reviewer's decision was later voided or became unresolved), under a key chained to the closed
- * prompt (`…:R:<closed prompt id>`), so each removal raises it once.
+ * twice. Its details carry `cause: TIMED_COVERAGE_REMOVED` when the job had already examined the
+ * duty (its watermark is past the window close) or when it is raised again; otherwise the
+ * derivation only raises what the job is about to raise, with the job's details. If a reviewer
+ * already RESOLVED or DISMISSED that prompt (for example as obsolete once a correction
+ * established coverage, D6), it is raised again only when coverage the reviewer could rely on
+ * has been removed since (`coverageRemovedSince`: a session that covered it at the reviewer's
+ * decision was later voided, became unresolved or was closed in place before the start), under a
+ * key chained to the closed prompt (`…:R:<closed prompt id>`), so each removal raises it once.
  *
  * Nothing else changes: no event, confirmation, session or hour is written, and the derivation's
  * results and hashes do not read coverage (D7). Returns the number of prompts raised.
@@ -57,18 +65,16 @@ export async function reevaluatePresencePrompts(
     SELECT activated_at, watermark FROM attendance_job_watermarks WHERE job = ${DETECTION_JOB}`;
   const w = state[0];
   if (!w) return 0;
-  const examined = eligible.filter(
-    (r) =>
-      r.anchorStart.getTime() >= w.activated_at.getTime() &&
-      r.windowClosesAt.getTime() <= w.watermark.getTime(),
+  const afterActivation = eligible.filter(
+    (r) => r.anchorStart.getTime() >= w.activated_at.getTime(),
   );
-  if (examined.length === 0) return 0;
+  if (afterActivation.length === 0) return 0;
   const confirmed = await liveConfirmations(
     tx,
     personId,
-    examined.map((r) => r.occurrenceId),
+    afterActivation.map((r) => r.occurrenceId),
   );
-  const due = examined.filter((r) => !confirmed.has(r.occurrenceId));
+  const due = afterActivation.filter((r) => !confirmed.has(r.occurrenceId));
   if (due.length === 0) return 0;
   const sessions = await loadCoverageSessions(
     tx,
@@ -76,8 +82,9 @@ export async function reevaluatePresencePrompts(
     due.map((r) => r.anchorStart),
     { includeVoid: true },
   );
-  const spans = (s: CoverageSession, t: number) => s.start <= t && t <= (s.end ?? s.horizon);
-  const candidates = due.filter((r) => sessions.some((s) => spans(s, r.anchorStart.getTime())));
+  const reaches = (s: CoverageSession, t: number) =>
+    s.start <= t && t <= Math.max(s.end ?? s.horizon, s.horizon);
+  const candidates = due.filter((r) => sessions.some((s) => reaches(s, r.anchorStart.getTime())));
   if (candidates.length === 0) return 0;
   const live = sessions.filter((s) => s.status !== 'VOID');
   const prompts = await tx.$queryRaw<
@@ -122,7 +129,10 @@ export async function reevaluatePresencePrompts(
       occurrenceId: r.occurrenceId,
       ownerProgramId: r.ownerProgramId,
       dedupe,
-      details: { role: r.role, cause: 'TIMED_COVERAGE_REMOVED' },
+      details:
+        latest || r.windowClosesAt.getTime() <= w.watermark.getTime()
+          ? { role: r.role, cause: 'TIMED_COVERAGE_REMOVED' }
+          : { role: r.role },
       now: at,
     });
     if (inserted) raised++;
