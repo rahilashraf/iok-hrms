@@ -93,19 +93,41 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     expect(coverageOf(duty(), [session({ status: 'VOID', voidedAt: T })], NOW)).toBeNull();
   });
 
-  it('D2: on a recorded break at the start (inclusive) is not covered; an open break covers nothing after its start', () => {
+  it('D2 (Owner decision 2027-01-02): break start ≤ start < break end; a break ending exactly at the start is back on duty', () => {
     const at = (b: { start: number; end: number | null }) =>
       coverageOf(duty(), [session({ breaks: [b] })], NOW);
+    // Spanning the start: on break.
     expect(at({ start: T - 10 * MIN, end: T + 10 * MIN })).toBeNull();
-    expect(at({ start: T, end: T + 10 * MIN })).toBeNull();
-    expect(at({ start: T - 10 * MIN, end: T })).toBeNull();
+    // Ending immediately before the start: covered.
+    expect(at({ start: T - 10 * MIN, end: T - MIN })).not.toBeNull();
     expect(at({ start: T - 10 * MIN, end: T - 1 })).not.toBeNull();
+    // Ending exactly at the start: back on duty, covered (end-exclusive).
+    expect(at({ start: T - 10 * MIN, end: T })).not.toBeNull();
+    expect(onBreakAt({ breaks: [{ start: T - 10 * MIN, end: T }] }, T)).toBe(false);
+    // Ending immediately after the start: on break.
+    expect(at({ start: T - 10 * MIN, end: T + 1 })).toBeNull();
+    expect(at({ start: T - 10 * MIN, end: T + MIN })).toBeNull();
+    // Starting exactly at the start: on break (start-inclusive).
+    expect(at({ start: T, end: T + 10 * MIN })).toBeNull();
+    expect(onBreakAt({ breaks: [{ start: T, end: T + 10 * MIN }] }, T)).toBe(true);
+    // Starting immediately after the start: covered.
     expect(at({ start: T + 1, end: T + 10 * MIN })).not.toBeNull();
+    expect(at({ start: T + MIN, end: T + 10 * MIN })).not.toBeNull();
+    // Open breaks started before or exactly at the start: on break; after it: not.
     expect(onBreakAt({ breaks: [{ start: T - 1, end: null }] }, T)).toBe(true);
+    expect(onBreakAt({ breaks: [{ start: T, end: null }] }, T)).toBe(true);
+    expect(onBreakAt({ breaks: [{ start: T + 1, end: null }] }, T)).toBe(false);
     expect(
       coverageOf(
         duty(),
         [session({ status: 'OPEN', end: null, breaks: [{ start: T - MIN, end: null }] })],
+        NOW,
+      ),
+    ).toBeNull();
+    expect(
+      coverageOf(
+        duty(),
+        [session({ status: 'OPEN', end: null, breaks: [{ start: T, end: null }] })],
         NOW,
       ),
     ).toBeNull();

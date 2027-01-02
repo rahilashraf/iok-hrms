@@ -25,8 +25,9 @@ type Reader = Prisma.TransactionClient;
  *   - UNRESOLVED (missing clock-out): `t` ≤ the session's **last recorded evidence** — the latest
  *     of its clock-in and its breaks' recorded starts and ends — so a forgotten clock-out never
  *     covers later duties; the session's horizon is a maximum, not evidence of presence;
- * - the Person is not on a recorded break at `t` (break start ≤ `t` ≤ break end, inclusive;
- *   an open break has no end), so a Person on break confirms separately (D2).
+ * - the Person is not on a recorded break at `t` (break start ≤ `t` < break end: start-inclusive,
+ *   end-exclusive, so a break that ends exactly at `t` no longer prevents coverage; an open break
+ *   has no end), so a Person on break confirms separately (D2; Owner decision 2027-01-02).
  * Coverage by an OPEN or UNRESOLVED session is **provisional**: it is re-evaluated when the
  * session is closed, corrected, voided or resolved.
  */
@@ -90,9 +91,13 @@ export function lastRecordedEvidence(s: Pick<CoverageSession, 'start' | 'breaks'
   return last;
 }
 
-/** On a recorded break at `t`: break start ≤ `t` ≤ break end, inclusive; open: no end. */
+/**
+ * On a recorded break at `t` (D2; Owner decision 2027-01-02): break start ≤ `t` < break end,
+ * start-inclusive and end-exclusive. A Person whose break ends exactly at `t` is back on duty; an
+ * open break (no end) that started at or before `t` still counts.
+ */
 export function onBreakAt(s: Pick<CoverageSession, 'breaks'>, t: number): boolean {
-  return s.breaks.some((b) => b.start <= t && (b.end === null || t <= b.end));
+  return s.breaks.some((b) => b.start <= t && (b.end === null || t < b.end));
 }
 
 /**
