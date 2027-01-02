@@ -495,9 +495,10 @@ export function cellChange(edit: CellEdit, slot: TimetableSlot | undefined): Cel
 }
 
 /**
- * Imam PRESENCE exception (D3): the work location sent for a timetable cell. Only a NEW slot
- * (none loaded, or the loaded one cancelled) takes the chosen location; an existing slot's
- * location is never sent, so it is kept as it is (no reinterpretation of existing duties).
+ * Imam PRESENCE exception (D3): the work location sent for a timetable cell. Only a truly NEW
+ * slot (none loaded) takes the chosen location. An existing slot's location is never sent, so it
+ * is kept as it is (no reinterpretation of existing duties); that includes a cancelled slot that
+ * is reinstated, which keeps its own location (review L6).
  * `location` empty: nothing is sent (a new slot has no location).
  */
 export function cellLocation(
@@ -505,7 +506,9 @@ export function cellLocation(
   slot: TimetableSlot | undefined,
   location: string,
 ): { workLocationId?: string } {
-  return location !== '' && cellChange(edit, slot) === 'new' ? { workLocationId: location } : {};
+  return location !== '' && slot === undefined && !edit.cancelled
+    ? { workLocationId: location }
+    : {};
 }
 
 export const CELL_CHANGE_LABEL: Record<CellChange, string> = {
