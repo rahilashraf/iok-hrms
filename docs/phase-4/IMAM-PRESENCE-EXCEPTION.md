@@ -65,22 +65,22 @@ Unit (`presence-coverage.spec.ts`): inclusive bounds; open and provisional sessi
 
 Integration (`test/attendance-presence-coverage.int-spec.ts`):
 
-| Scenario                                                                                                                                               | Decision    |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- |
-| Mixed Person clocked in at the Salah location: covered and provisional while open, no prompt, session open; same hours as a control Person             | D1, D7      |
-| Clock-out exactly at the Salah start covers (inclusive)                                                                                                | D1          |
-| Window 30/10 revised to 20/15 from a future date; each occurrence judged under its own revision                                                        | D5          |
-| On break at the start; clocked in at another location; manual clock-in; duty without a location: none covers                                           | D2, D3      |
-| Missing clock-out: an earlier duty stays covered, a later one is prompted; a manual clock-out restores coverage and the prompt stays OPEN              | D1, D6      |
-| Clock-in corrected after the start: prompt raised; corrected back: covered; dismissed by the masjid manager; removed again: chained re-raise           | D1, D6, D10 |
-| Backdated manual clock-out closes an open (provisionally covering) session before the start: prompt raised once, not duplicated by the job (review H1) | D1, D6      |
-| Recompute between the job's Person-day commit and its watermark advance still raises the prompt, without a duplicate (review M2)                       | D1, D6      |
-| Unit: a session closed in place after a reviewer's decision is a coverage removal; already closed before the decision is not (review H1)               | D6          |
-| Web unit: a reinstated cancelled timetable slot keeps its own location; only truly new slots take the chosen one (review L6)                           | D3          |
-| Voided clock-in: prompt raised                                                                                                                         | D1          |
-| Confirming while covered: one live confirmation, counted once, session unchanged                                                                       | D4          |
-| Masjid manager sees CLIPPED coverage and dismisses; school manager gets 404                                                                            | D10         |
-| Kiosk relocation refused after use (409 with the message); same location allowed; unused kiosk movable                                                 | D3          |
+| Scenario                                                                                                                                                                                                  | Decision    |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| Mixed Person clocked in at the Salah location: covered and provisional while open, no prompt, session open; same hours as a control Person                                                                | D1, D7      |
+| Clock-out exactly at the Salah start covers (inclusive)                                                                                                                                                   | D1          |
+| Window 30/10 revised to 20/15 from a future date; each occurrence judged under its own revision                                                                                                           | D5          |
+| On break at the start; clocked in at another location; manual clock-in; duty without a location: none covers                                                                                              | D2, D3      |
+| Missing clock-out: an earlier duty stays covered, a later one is prompted; a manual clock-out restores coverage and the prompt stays OPEN                                                                 | D1, D6      |
+| Clock-in corrected after the start: prompt raised; corrected back: covered; dismissed by the masjid manager; removed again: chained re-raise                                                              | D1, D6, D10 |
+| Backdated manual clock-out closes an open (provisionally covering) session before the start: prompt raised once, not duplicated by the job (review H1)                                                    | D1, D6      |
+| Recompute between the job's Person-day commit and its watermark advance still raises the prompt, without a duplicate (review M2)                                                                          | D1, D6      |
+| Unit: a session closed in place after a reviewer's decision is a coverage removal; already closed before the decision is not (review H1)                                                                  | D6          |
+| Review L6 (not reproducible): the server never reinstates a cancelled slot (read and save skip CANCELLED slots), so a re-added cell is a new slot and takes the chosen location (web unit `cellLocation`) | D3          |
+| Voided clock-in: prompt raised                                                                                                                                                                            | D1          |
+| Confirming while covered: one live confirmation, counted once, session unchanged                                                                                                                          | D4          |
+| Masjid manager sees CLIPPED coverage and dismisses; school manager gets 404                                                                                                                               | D10         |
+| Kiosk relocation refused after use (409 with the message); same location allowed; unused kiosk movable                                                                                                    | D3          |
 
 Browser end-to-end (`apps/web/e2e/imam-presence.e2e.ts`, real API and production web build, with axe checks; fixture policy `PRESENCE_30_10` in `e2e/support/timed-policy.ts`):
 
