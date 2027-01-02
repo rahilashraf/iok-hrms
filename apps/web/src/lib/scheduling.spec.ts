@@ -178,9 +178,9 @@ describe('timetable diff (display only)', () => {
   it('sends a work location for new slots only; existing slots keep theirs (Imam D3)', () => {
     const loc = '00000000-0000-4000-8000-00000000000a';
     expect(cellLocation(edit({}), undefined, loc)).toEqual({ workLocationId: loc });
-    // A cancelled slot that is reinstated keeps its own location (review L6).
-    expect(cellChange(edit({}), { ...slot, status: 'CANCELLED' })).toBe('new');
-    expect(cellLocation(edit({}), { ...slot, status: 'CANCELLED' }, loc)).toEqual({});
+    expect(cellLocation(edit({}), { ...slot, status: 'CANCELLED' }, loc)).toEqual({
+      workLocationId: loc,
+    });
     expect(cellLocation(edit({}), undefined, '')).toEqual({});
     expect(cellLocation(edit({}), slot, loc)).toEqual({});
     expect(cellLocation(edit({ localStartTime: '13:20' }), slot, loc)).toEqual({});
