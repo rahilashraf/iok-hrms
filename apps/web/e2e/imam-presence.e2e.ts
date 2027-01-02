@@ -44,7 +44,10 @@ test.beforeAll(async ({ browser }) => {
   const start = new Date(Math.ceil((Date.now() + 90_000) / 60_000) * 60_000);
   dhuhrStartAt = start.getTime();
   const end = new Date(dhuhrStartAt + 20 * 60_000);
-  dhuhrDate = await publishDhuhr(w, start, end, [w.mixed.masjidAssignment, w.imam.masjidAssignment]);
+  dhuhrDate = await publishDhuhr(w, start, end, [
+    w.mixed.masjidAssignment,
+    w.imam.masjidAssignment,
+  ]);
   const context = await browser.newContext({ viewport: PORTRAIT, hasTouch: true });
   tablet = await context.newPage();
   tablet.on('pageerror', (error) => pageErrors.push(error.message));
