@@ -12,7 +12,10 @@ import {
 } from '@iok/contracts';
 import type request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { raiseException } from '../src/attendance/attendance-exceptions.js';
 import { AttendanceJobsService } from '../src/attendance-jobs/attendance-jobs.service.js';
+import { notConfirmedKey } from '../src/attendance-presence/presence-prompts.js';
+import { presenceResponsibility } from '../src/attendance-presence/presence-responsibilities.js';
 import { ManualClock } from '../src/common/clock.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { startApp, testConfig } from './helpers.js';
@@ -910,6 +913,69 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
       expect(p.map((x) => x.status)).toEqual(['OPEN']);
     });
 
+    it('a prompt closed while an open session covered, then a backdated clock-out before the start: raised once more under a chained key (review H1)', async () => {
+      const date = nextDay();
+      const m = await member({ office: true });
+      const dhuhr = await salah(m.masjid, date, '13:15', '13:45');
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      await act(m, 'CLOCK_IN');
+      moveTo(at(date, '13:50'));
+      await detectAll();
+      await recomputeAll();
+      expect(await prompts(m.id)).toEqual([]);
+      // Fixture: a prompt under the job's own key for this duty, as if raised earlier, which a
+      // reviewer then dismisses while the OPEN session still covers it provisionally. No API path
+      // produces this pre-state (a kiosk clock-in is stamped now, an open session cannot be
+      // corrected, and a manual clock-in has no kiosk location), so it is placed through the same
+      // `raiseException` the job uses. Everything after it goes through the API and the jobs.
+      const r = await presenceResponsibility(prisma, m.id, dhuhr.id);
+      if (!r) throw new Error('no responsibility');
+      await prisma.$transaction((tx) =>
+        raiseException(tx, {
+          personId: m.id,
+          type: 'PRESENCE_NOT_CONFIRMED',
+          localDate: r.localDate,
+          occurrenceId: r.occurrenceId,
+          ownerProgramId: r.ownerProgramId,
+          dedupe: notConfirmedKey(m.id, r),
+          details: { role: r.role },
+          now: clock.now(),
+        }),
+      );
+      let p = await prompts(m.id);
+      expect(p).toHaveLength(1);
+      moveTo(at(date, '13:55'));
+      await freshOwner();
+      ok(
+        await call(owner)('post', `/attendance/exceptions/${p[0]!.id}/resolve`, {
+          version: p[0]!.version,
+          resolution: 'DISMISSED',
+          reason: 'Covered by the open timed session (synthetic)',
+        }),
+        200,
+        (v) => v,
+      );
+      await recomputeAll();
+      expect((await prompts(m.id)).map((x) => x.status)).toEqual(['DISMISSED']);
+      // The supervisor records the real departure, 13:00: the session is closed in place before
+      // the start. The coverage the reviewer relied on is gone: raised again, chained, once.
+      moveTo(at(date, '14:00'));
+      await manual(m.id, 'CLOCK_OUT', at(date, '13:00'));
+      await recomputeAll();
+      await recomputeAll();
+      moveTo(at(date, '14:30'));
+      await detectAll();
+      await recomputeAll();
+      p = await prompts(m.id);
+      expect(p.map((x) => [x.occurrenceId, x.status])).toEqual([
+        [dhuhr.id, 'DISMISSED'],
+        [dhuhr.id, 'OPEN'],
+      ]);
+      expect(p[1]!.dedupeKey).toBe(`${p[0]!.dedupeKey}:R:${p[0]!.id}`);
+      expect(p[1]!.details).toEqual({ role: 'ORIGINAL', cause: 'TIMED_COVERAGE_REMOVED' });
+    });
+
     it("a recompute between the job's Person-day commit and its watermark advance still raises the prompt (review M2)", async () => {
       const date = nextDay();
       const m = await member({ office: true });
@@ -944,11 +1010,16 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
       expect(p.map((x) => [x.occurrenceId, x.status, x.details])).toEqual([
         [dhuhr.id, 'OPEN', { role: 'ORIGINAL' }],
       ]);
-      // The job then completes the chunk: the same key, so still one prompt.
+      // The job then completes the chunk: its watermark moves past the window close (as the job
+      // does, forward only, after the chunk's Person-days), so it never examines this duty again.
+      // Before the fix this is where the prompt was lost for good.
+      await prisma.$executeRaw`
+        UPDATE attendance_job_watermarks SET watermark = ${new Date(at(date, '13:50'))}::timestamptz
+        WHERE job = 'PRESENCE_NOT_CONFIRMED_DETECTION' AND watermark = ${w!.watermark}::timestamptz`;
       await detectAll();
       await recomputeAll();
       p = await prompts(m.id);
-      expect(p.map((x) => x.status)).toEqual(['OPEN']);
+      expect(p.map((x) => [x.occurrenceId, x.status])).toEqual([[dhuhr.id, 'OPEN']]);
     });
 
     it('a voided clock-in voids the session: the prompt is raised; a Person without timed evidence is untouched', async () => {
