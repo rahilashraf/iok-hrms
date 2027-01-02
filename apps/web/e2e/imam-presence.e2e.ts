@@ -5,9 +5,8 @@ import { closeDb, db } from './support/fixtures';
 import {
   buildPresenceWorld,
   type Kiosker,
-  localTime,
   type PresenceWorld,
-  publishDhuhrToday,
+  publishDhuhr,
 } from './support/presence-world';
 import { addDays, call, today } from './support/scoped-world';
 import { settled, useSession } from './support/ui';
@@ -17,14 +16,14 @@ import { settled, useSession } from './support/ui';
  * Salah duties, against the real API and the production build of the web app. Synthetic people,
  * locations and a test kiosk device only.
  *
- * One Dhuhr duty today at the hall, starting about two minutes after the fixtures are built.
+ * One Dhuhr duty at the hall, starting about two minutes after the fixtures are built.
  * `mixed` (teacher TIMED + Imam PRESENCE) clocks in at the hall kiosk before it starts; once the
  * start has passed, the open session covers it (provisionally, D1; same location, D3). `imam`
  * (PRESENCE only) confirms it directly at the kiosk. Tests run in order on one enrolled tablet;
  * the first waits (in real time) for the scheduled start.
  *
- * The duty lies in today's local date: the suite needs the organization's local time to be
- * between 00:05 and 23:30 (it refuses to run otherwise rather than guess).
+ * The duty belongs to the local date of its start; near midnight it is an overnight duty (ending
+ * the next local day), so the suite runs at any time of day. The day view is read for that date.
  */
 const PORTRAIT = { width: 800, height: 1280 };
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -34,8 +33,8 @@ test.setTimeout(120_000);
 
 let w: PresenceWorld;
 let tablet: Page;
-let dhuhrStart: string;
 let dhuhrStartAt: number;
+let dhuhrDate: string;
 const pageErrors: string[] = [];
 
 test.beforeAll(async ({ browser }) => {
@@ -44,12 +43,8 @@ test.beforeAll(async ({ browser }) => {
   // The next whole minute at least 90 s away: time to enroll the tablet and clock in before it.
   const start = new Date(Math.ceil((Date.now() + 90_000) / 60_000) * 60_000);
   dhuhrStartAt = start.getTime();
-  dhuhrStart = localTime(start);
-  const end = localTime(new Date(start.getTime() + 20 * 60_000));
-  if (dhuhrStart < '00:05' || end <= dhuhrStart || dhuhrStart > '23:30') {
-    throw new Error(`run between 00:05 and 23:30 organization time (now ${dhuhrStart})`);
-  }
-  await publishDhuhrToday(w, dhuhrStart, end, [w.mixed.masjidAssignment, w.imam.masjidAssignment]);
+  const end = new Date(dhuhrStartAt + 20 * 60_000);
+  dhuhrDate = await publishDhuhr(w, start, end, [w.mixed.masjidAssignment, w.imam.masjidAssignment]);
   const context = await browser.newContext({ viewport: PORTRAIT, hasTouch: true });
   tablet = await context.newPage();
   tablet.on('pageerror', (error) => pageErrors.push(error.message));
@@ -139,7 +134,7 @@ test('admin day view: "Covered by timed session" (with the covering session) is 
   await drainDerivation();
   await useSession(page, w.owner.cookieValue);
 
-  await page.goto(`/attendance/people/${w.mixed.id}?date=${today}`);
+  await page.goto(`/attendance/people/${w.mixed.id}?date=${dhuhrDate}`);
   const covered = page.getByTestId('presence-coverage');
   await expect(covered).toHaveCount(1);
   await expect(covered).toContainText('Covered by timed session (clocked in');
@@ -148,7 +143,7 @@ test('admin day view: "Covered by timed session" (with the covering session) is 
   await expect(page.getByText('Confirmed at kiosk', { exact: true })).toHaveCount(0);
   await axe(page, 'day view: covered');
 
-  await page.goto(`/attendance/people/${w.imam.id}?date=${today}`);
+  await page.goto(`/attendance/people/${w.imam.id}?date=${dhuhrDate}`);
   await expect(page.getByText('Confirmed at kiosk', { exact: true })).toBeVisible();
   await expect(page.getByTestId('presence-coverage')).toHaveCount(0);
   await axe(page, 'day view: confirmed');

@@ -39,6 +39,16 @@ function letters(n = 10): string {
   return Array.from({ length: n }, () => String.fromCharCode(97 + randomInt(26))).join('');
 }
 
+/** The organization's local calendar date (America/Toronto), `YYYY-MM-DD`, of an instant. */
+export function localDateOf(instant: Date): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Toronto',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(instant);
+}
+
 /** The organization's local wall-clock time (America/Toronto), `HH:MM`, of an instant. */
 export function localTime(instant: Date): string {
   return new Intl.DateTimeFormat('en-GB', {
@@ -163,13 +173,18 @@ export async function buildPresenceWorld(): Promise<PresenceWorld> {
   };
 }
 
-/** A published Dhuhr duty today at `start` (local `HH:MM`, not yet started) at the hall. */
-export async function publishDhuhrToday(
+/**
+ * A published Dhuhr duty at the hall from `startAt` (not yet started) to `endAt`, on the local date
+ * of its start; it ends the next local day (overnight) when the two instants straddle midnight.
+ */
+export async function publishDhuhr(
   w: PresenceWorld,
-  start: string,
-  end: string,
+  startAt: Date,
+  endAt: Date,
   assignmentIds: readonly string[],
-): Promise<void> {
+): Promise<string> {
+  const localDate = localDateOf(startAt);
+  const endDayOffset = localDateOf(endAt) === localDate ? 0 : 1;
   for (const assignmentId of assignmentIds) {
     await call(
       w.owner,
@@ -177,9 +192,10 @@ export async function publishDhuhrToday(
       '/schedules/occurrences',
       {
         assignmentId,
-        localDate: today,
-        localStartTime: start,
-        localEndTime: end,
+        localDate,
+        localStartTime: localTime(startAt),
+        localEndTime: localTime(endAt),
+        endDayOffset,
         label: 'Dhuhr',
         workLocationId: w.hall.id,
         reason: 'Synthetic fixture duty',
@@ -187,5 +203,6 @@ export async function publishDhuhrToday(
       { key: true },
     );
   }
-  await publish(w.owner, w.masjid.id, today, today);
+  await publish(w.owner, w.masjid.id, localDate, localDate);
+  return localDate;
 }
