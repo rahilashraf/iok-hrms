@@ -78,7 +78,17 @@ Integration (`test/attendance-presence-coverage.int-spec.ts`):
 | Masjid manager sees CLIPPED coverage and dismisses; school manager gets 404                                                                  | D10         |
 | Kiosk relocation refused after use (409 with the message); same location allowed; unused kiosk movable                                       | D3          |
 
-The full API integration suite (142 files, including every existing attendance, kiosk and scheduling suite) was rerun locally for regressions. Browser end-to-end tests for the coverage display, the kiosk indicator and the timetable location are not yet written.
+Browser end-to-end (`apps/web/e2e/imam-presence.e2e.ts`, real API and production web build, with axe checks; fixture policy `PRESENCE_30_10` in `e2e/support/timed-policy.ts`):
+
+| Scenario                                                                                                                                    | Decision |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| Kiosk: before the Salah start the duty is offered, not covered; after it, the clock-in at the hall shows "Already covered by your clock-in" | D1, D4   |
+| Kiosk: an Imam-only Person sees no indicator and confirms Dhuhr directly; coverage writes no confirmation                                   | D4, D7   |
+| Admin day view: "Covered by timed session (clocked in …)", provisional while open, distinct from "Confirmed at kiosk"                       | D1, D6   |
+| Kiosk Edit dialog: moving a used kiosk to another location is refused with the message; the location is unchanged                           | D3       |
+| Timetable: "Work location for new slots" is sent only for new cells; an existing slot keeps no location                                     | D3       |
+
+The full API integration suite (including every existing attendance, kiosk and scheduling suite) and the affected existing browser suites were rerun locally for regressions.
 
 ## 5. Activation runbook (each step needs Owner authorization; none performed)
 
