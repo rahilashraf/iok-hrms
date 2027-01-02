@@ -762,6 +762,173 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
   });
 
   // =============================================================================================
+  describe('D2 break boundary (Owner decision 2027-01-02): break start ≤ Salah start < break end', () => {
+    // Kiosk captures are stamped "now" (plus a 1 ms tick per request), so every break boundary is
+    // first recorded at the kiosk and then set to its exact instant by a supervisor correction,
+    // once the session is closed (an open session cannot be corrected). Detection runs only after
+    // the corrections, so each prompt reflects the corrected evidence.
+    async function withDhuhr(date: string): Promise<{ m: Member; dutyId: string }> {
+      const m = await member({ office: true });
+      const d = await salah(m.masjid, date, '13:15', '13:45');
+      return { m, dutyId: d.id };
+    }
+
+    it('ends before, exactly at, or after the start; starts at or after the start: covered only when the start is outside [start, end)', async () => {
+      const date = nextDay();
+      const cases = [
+        { name: 'ends 1 minute before', start: '13:00', end: '13:14', covered: true },
+        { name: 'ends exactly at the start', start: '13:00', end: '13:15', covered: true },
+        { name: 'ends 1 minute after', start: '13:00', end: '13:16', covered: false },
+        { name: 'starts exactly at the start', start: '13:15', end: '13:30', covered: false },
+        { name: 'starts 1 minute after', start: '13:16', end: '13:30', covered: true },
+      ];
+      const people = [];
+      for (const c of cases) people.push({ c, ...(await withDhuhr(date)) });
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      for (const x of people) await act(x.m, 'CLOCK_IN');
+      moveTo(at(date, '11:00'));
+      const starts = [];
+      for (const x of people) starts.push((await act(x.m, 'BREAK_START')).eventId);
+      moveTo(at(date, '11:05'));
+      const ends = [];
+      for (const x of people) ends.push((await act(x.m, 'BREAK_END')).eventId);
+      moveTo(at(date, '16:00'));
+      for (const x of people) await act(x.m, 'CLOCK_OUT');
+      // Set each break to its exact boundary (end first, so the break never ends before it starts).
+      moveTo(at(date, '16:30'));
+      for (const [i, x] of people.entries()) {
+        await correct(ends[i]!, at(date, x.c.end));
+        await correct(starts[i]!, at(date, x.c.start));
+      }
+      await recomputeAll();
+      await detectAll();
+      await recomputeAll();
+      for (const x of people) {
+        const coverage = (await dayView(x.m.id, date)).presenceCoverage;
+        const p = await prompts(x.m.id);
+        expect([x.c.name, coverage.map((c) => c.occurrenceId)]).toEqual([
+          x.c.name,
+          x.c.covered ? [x.dutyId] : [],
+        ]);
+        expect([x.c.name, p.map((y) => [y.occurrenceId, y.status])]).toEqual([
+          x.c.name,
+          x.c.covered ? [] : [[x.dutyId, 'OPEN']],
+        ]);
+      }
+    });
+
+    it('an open break at the start prevents coverage; a break end corrected to the start then covers (the prompt stays for review)', async () => {
+      const date = nextDay();
+      const { m, dutyId } = await withDhuhr(date);
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      await act(m, 'CLOCK_IN');
+      moveTo(at(date, '13:10'));
+      await act(m, 'BREAK_START');
+      // The window closes while the break is still open: not covered (D2), the prompt is raised.
+      moveTo(at(date, '13:26'));
+      await detectAll();
+      await recomputeAll();
+      expect((await prompts(m.id)).map((p) => [p.occurrenceId, p.status])).toEqual([
+        [dutyId, 'OPEN'],
+      ]);
+      expect((await dayView(m.id, date)).presenceCoverage).toEqual([]);
+      moveTo(at(date, '14:00'));
+      const end = await act(m, 'BREAK_END');
+      moveTo(at(date, '16:00'));
+      await act(m, 'CLOCK_OUT');
+      await recomputeAll();
+      // Still on break at 13:15 with the break ending at 14:00.
+      expect((await dayView(m.id, date)).presenceCoverage).toEqual([]);
+      // The supervisor corrects the break end to exactly 13:15: back on duty at the start.
+      moveTo(at(date, '16:30'));
+      await correct(end.eventId, at(date, '13:15'));
+      await recomputeAll();
+      await recomputeAll();
+      expect((await dayView(m.id, date)).presenceCoverage.map((c) => c.occurrenceId)).toEqual([
+        dutyId,
+      ]);
+      // D6: the obsolete prompt is not closed silently; a reviewer dismisses it.
+      expect((await prompts(m.id)).map((p) => p.status)).toEqual(['OPEN']);
+    });
+
+    it('corrections that move a break boundary across the start: coverage follows; removal after a dismissal raises the prompt once', async () => {
+      const date = nextDay();
+      // A: break 13:00–13:10 (covered, no prompt), then its end is corrected to 13:20.
+      const a = await withDhuhr(date);
+      // B: break 13:00–13:20 (not covered, prompt), its end corrected to 13:10, the prompt
+      // dismissed, then corrected back to 13:20.
+      const b = await withDhuhr(date);
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      for (const x of [a, b]) await act(x.m, 'CLOCK_IN');
+      moveTo(at(date, '13:00'));
+      for (const x of [a, b]) await act(x.m, 'BREAK_START');
+      moveTo(at(date, '13:10'));
+      const aEnd = await act(a.m, 'BREAK_END');
+      moveTo(at(date, '13:20'));
+      const bEnd = await act(b.m, 'BREAK_END');
+      moveTo(at(date, '13:26'));
+      await detectAll();
+      await recomputeAll();
+      expect(await prompts(a.m.id)).toEqual([]);
+      expect((await prompts(b.m.id)).map((p) => p.status)).toEqual(['OPEN']);
+      moveTo(at(date, '16:00'));
+      for (const x of [a, b]) await act(x.m, 'CLOCK_OUT');
+      await recomputeAll();
+
+      // A: 13:10 → 13:20 (start − 5 → start + 5): coverage removed, the prompt raised once.
+      moveTo(at(date, '16:30'));
+      await correct(aEnd.eventId, at(date, '13:20'));
+      await recomputeAll();
+      await recomputeAll();
+      await detectAll();
+      let pa = await prompts(a.m.id);
+      expect(pa.map((p) => [p.occurrenceId, p.status, p.details])).toEqual([
+        [a.dutyId, 'OPEN', { role: 'ORIGINAL', cause: 'TIMED_COVERAGE_REMOVED' }],
+      ]);
+      expect((await dayView(a.m.id, date)).presenceCoverage).toEqual([]);
+
+      // B: 13:20 → 13:10 (start + 5 → start − 5): covered; the OPEN prompt stays for review (D6).
+      const bFirst = await correct(bEnd.eventId, at(date, '13:10'));
+      await recomputeAll();
+      expect((await dayView(b.m.id, date)).presenceCoverage.map((c) => c.occurrenceId)).toEqual([
+        b.dutyId,
+      ]);
+      let pb = await prompts(b.m.id);
+      expect(pb.map((p) => p.status)).toEqual(['OPEN']);
+      moveTo(at(date, '16:40'));
+      await freshOwner();
+      ok(
+        await call(owner)('post', `/attendance/exceptions/${pb[0]!.id}/resolve`, {
+          version: pb[0]!.version,
+          resolution: 'DISMISSED',
+          reason: 'Break ended before the start after correction (synthetic)',
+        }),
+        200,
+        (v) => v,
+      );
+      await recomputeAll();
+      // Moved back across the start after the dismissal: raised once more under a chained key.
+      moveTo(at(date, '16:50'));
+      await correct(bFirst.eventId, at(date, '13:20'));
+      await recomputeAll();
+      await recomputeAll();
+      await detectAll();
+      pb = await prompts(b.m.id);
+      expect(pb.map((p) => p.status)).toEqual(['DISMISSED', 'OPEN']);
+      expect(pb[1]!.dedupeKey).toBe(`${pb[0]!.dedupeKey}:R:${pb[0]!.id}`);
+      expect(pb[1]!.details).toEqual({ role: 'ORIGINAL', cause: 'TIMED_COVERAGE_REMOVED' });
+      // A repeat recompute changes nothing (idempotent).
+      await recomputeAll();
+      pa = await prompts(a.m.id);
+      expect(pa).toHaveLength(1);
+      expect(await prompts(b.m.id)).toHaveLength(2);
+    });
+  });
+
+  // =============================================================================================
   describe('D1 safeguard: missing clock-out', () => {
     it('an open session covers provisionally; once unresolved it covers only up to its last evidence; a clock-out restores it', async () => {
       const date = nextDay();
