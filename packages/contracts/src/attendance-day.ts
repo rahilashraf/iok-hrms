@@ -148,6 +148,33 @@ export const attendanceDayPresenceSchema = z.strictObject({
   confirmedAt: instant,
 });
 
+/**
+ * Imam PRESENCE exception, Stage 1 (Owner decisions D1–D3, 2027-01-01): a scheduled PRESENCE
+ * duty of the date satisfied automatically by one of the Person's own TIMED sessions (in
+ * progress at the duty's scheduled start, at the same kiosk location, not on a break). Computed
+ * when the view is read, never stored: it adds no time, no confirmation and no count, and is
+ * listed separately from `presence` (direct confirmations) so the two are never confused.
+ * `provisional`: the session is still open or unresolved, so coverage may change when it is
+ * closed, corrected or resolved. `directlyConfirmed`: a live confirmation also exists; the duty
+ * is still satisfied once. CLIPPED: only duties of assignments the reader covers, and never the
+ * session (`session` null): its time and location belong to the Person's other work.
+ */
+export const attendanceDayPresenceCoverageSchema = z.strictObject({
+  occurrenceId: z.uuid(),
+  scheduledStartAt: instant,
+  provisional: z.boolean(),
+  directlyConfirmed: z.boolean(),
+  /** FULL only: the covering session (its clock-in matches an entry of `sessions`). */
+  session: z
+    .strictObject({
+      startAt: instant,
+      endAt: instant.nullable(),
+      status: z.enum(ATTENDANCE_SESSION_STATUSES),
+      workLocationId: z.uuid(),
+    })
+    .nullable(),
+});
+
 export const attendanceDayExceptionSchema = z.strictObject({
   type: z.enum(ATTENDANCE_EXCEPTION_TYPES),
   severity: z.enum(ATTENDANCE_EXCEPTION_SEVERITIES),
@@ -202,6 +229,8 @@ export const attendanceDayViewSchema = z.strictObject({
   allocations: z.array(attendanceDayAllocationSchema),
   sessions: z.array(attendanceDaySessionSchema),
   presence: z.array(attendanceDayPresenceSchema),
+  /** Imam PRESENCE exception: duties covered by a TIMED session (computed on read). */
+  presenceCoverage: z.array(attendanceDayPresenceCoverageSchema),
   exceptions: z.array(attendanceDayExceptionSchema),
 });
 export type AttendanceDayView = z.infer<typeof attendanceDayViewSchema>;

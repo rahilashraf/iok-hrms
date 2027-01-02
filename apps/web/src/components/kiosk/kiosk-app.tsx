@@ -924,6 +924,14 @@ function ActionScreen({
                     <span>{label}</span>
                     <span className="tabular-nums">{formatTime(c.startAt, now)}</span>
                   </button>
+                  {c.alreadyCovered ? (
+                    <p
+                      className="mt-1 text-[20px] font-semibold text-success-700"
+                      data-testid="presence-already-covered"
+                    >
+                      Already covered by your clock-in. No need to confirm.
+                    </p>
+                  ) : null}
                   {c.withinWindow ? null : (
                     <p className="mt-1 text-[20px] text-ink-muted">
                       Outside the usual time: it will be recorded for review.

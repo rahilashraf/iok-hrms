@@ -21,10 +21,31 @@ import { addDays, type Signed, today } from './scoped-world';
  * the F4 suite's own assignments, so the suite's historical recalculation re-derives no other
  * suite's attendance. Never the organization default.
  */
+/**
+ * `PRESENCE_30_10` (Imam PRESENCE exception): a PRESENCE policy with the Owner's initial window,
+ * 30 minutes before and 10 after the scheduled start. Bound only to the Imam suite's own
+ * assignments; never the organization default.
+ */
 export type TimedPolicyVariant =
-  'CORRECTIONS_OFF' | 'CORRECTIONS_ON' | 'CORRECTIONS_ON_GRACE' | 'F4_RECALC';
+  'CORRECTIONS_OFF' | 'CORRECTIONS_ON' | 'CORRECTIONS_ON_GRACE' | 'F4_RECALC' | 'PRESENCE_30_10';
 
 function rules(variant: TimedPolicyVariant) {
+  if (variant === 'PRESENCE_30_10') {
+    return {
+      rounding: 'NONE',
+      approval: { required: true, blockingExceptionTypes: [] },
+      corrections: { employeeRequestsEnabled: false },
+      recordingMethods: ['KIOSK'],
+      kioskActions: ['PRESENCE'],
+      presence: {
+        windowBeforeMinutes: 30,
+        windowAfterMinutes: 10,
+        outsideWindow: 'FLAG',
+        unscheduled: 'FLAG',
+        notConfirmedException: true,
+      },
+    };
+  }
   return {
     rounding: 'NONE',
     approval: { required: true, blockingExceptionTypes: [] },
@@ -47,9 +68,10 @@ const VARIANTS: readonly TimedPolicyVariant[] = [
   'CORRECTIONS_ON',
   'CORRECTIONS_ON_GRACE',
   'F4_RECALC',
+  'PRESENCE_30_10',
 ];
 export const policyName = (variant: TimedPolicyVariant) =>
-  `Synthetic e2e TIMED policy (${variant})`;
+  `Synthetic e2e ${variant === 'PRESENCE_30_10' ? 'PRESENCE' : 'TIMED'} policy (${variant})`;
 /** Fixed for the run: the policy covers the 30 days before the run started. */
 const FROM = addDays(today, -30);
 /** Arbitrary constant key that serializes fixture policy creation within the e2e database. */
@@ -86,8 +108,15 @@ export async function bindSyntheticTimedPolicy(
         await client.query(
           `INSERT INTO attendance_policy_revisions
              (id, policy_id, revision, effective_from, mode, rules, reason, created_by_id)
-           VALUES ($1, $2, 1, $3::date, 'TIMED', $4::jsonb, 'Synthetic e2e fixture', $5)`,
-          [randomUUID(), id, FROM, JSON.stringify(rules(v)), owner.account.id],
+           VALUES ($1, $2, 1, $3::date, $4::attendance_mode, $5::jsonb, 'Synthetic e2e fixture', $6)`,
+          [
+            randomUUID(),
+            id,
+            FROM,
+            v === 'PRESENCE_30_10' ? 'PRESENCE' : 'TIMED',
+            JSON.stringify(rules(v)),
+            owner.account.id,
+          ],
         );
       }
       ids.set(v, id);
@@ -111,10 +140,11 @@ export async function bindSyntheticTimedPolicy(
        WHERE level = 'ORGANIZATION' AND target_id = $1 AND effective_to IS NULL`,
       [orgId],
     );
-    // The grace and F4 variants are never the organization default (other specs rely on no grace;
-    // F4 recalculates its own policy).
+    // The grace, F4 and PRESENCE variants are never the organization default (other specs rely on
+    // no grace; F4 recalculates its own policy; a new session takes its maximum length from a
+    // TIMED default).
     const defaultId =
-      variant === 'CORRECTIONS_ON_GRACE' || variant === 'F4_RECALC'
+      variant === 'CORRECTIONS_ON_GRACE' || variant === 'F4_RECALC' || variant === 'PRESENCE_30_10'
         ? ids.get('CORRECTIONS_ON')
         : policyId;
     if (existing.rowCount === 0) {

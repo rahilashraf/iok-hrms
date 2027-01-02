@@ -192,7 +192,10 @@ export class KioskDevicesService {
           if (row.status === 'REVOKED') {
             throw new AccessRefusal('CONFLICT', 'A revoked kiosk device cannot be changed.');
           }
-          if (body.workLocationId !== undefined) await this.assertLocation(tx, body.workLocationId);
+          if (body.workLocationId !== undefined) {
+            await this.assertLocation(tx, body.workLocationId);
+            await this.refuseRelocationWithHistory(tx, id, body.workLocationId);
+          }
           const now = this.clock.now();
           const actions = body.permittedActions ? sortedActions(body.permittedActions) : null;
           await tx.$executeRaw`
@@ -440,6 +443,28 @@ export class KioskDevicesService {
     if (!rows[0]) throw new AccessRefusal('NOT_FOUND', 'No work location with this ID.');
     if (!options.allowInactive && rows[0].status !== 'ACTIVE') {
       throw new AccessRefusal('CONFLICT', 'The work location is not active.');
+    }
+  }
+
+  /**
+   * Imam PRESENCE exception (D3, 2027-01-01): a registration that has recorded any attendance
+   * event keeps its work location. The clock-in kiosk's location is the location of a timed
+   * session (sessions store none), so moving a used registration would silently reinterpret
+   * the location of its past sessions (LOCATION_MISMATCH, PRESENCE coverage). Moving a kiosk
+   * needs a new registration; the old one is revoked. Runs after `lockRow` (`FOR UPDATE`, which
+   * waits for any capture holding the device row through its foreign key), so no event can be
+   * recorded between this check and the update.
+   */
+  private async refuseRelocationWithHistory(tx: Tx, id: string, workLocationId: string) {
+    const rows = await tx.$queryRaw<{ moved: boolean; used: boolean }[]>`
+      SELECT d.work_location_id <> ${workLocationId}::uuid AS moved,
+             EXISTS (SELECT 1 FROM attendance_events e WHERE e.device_id = d.id) AS used
+      FROM kiosk_devices d WHERE d.id = ${id}::uuid`;
+    if (rows[0]?.moved && rows[0].used) {
+      throw new AccessRefusal(
+        'CONFLICT',
+        'This kiosk has recorded attendance, so its work location cannot be changed. To move it, register a new kiosk at the new location and revoke this one.',
+      );
     }
   }
 

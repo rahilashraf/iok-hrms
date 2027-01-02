@@ -112,6 +112,21 @@ export interface PresenceRow {
   readonly confirmedAt: Date;
 }
 
+/** Imam PRESENCE exception: a duty of the date covered by a TIMED session (computed on read). */
+export interface PresenceCoverageRow {
+  readonly occurrenceId: string;
+  readonly assignmentId: string;
+  readonly ownerProgramId: string | null;
+  readonly localDate: string;
+  readonly scheduledStart: number;
+  readonly provisional: boolean;
+  readonly directlyConfirmed: boolean;
+  readonly sessionStart: number;
+  readonly sessionEnd: number | null;
+  readonly sessionStatus: 'OPEN' | 'CLOSED' | 'UNRESOLVED';
+  readonly workLocationId: string;
+}
+
 /** One assignment on one local date, as the reader may see it (computed in SQL). */
 export interface PairFacts {
   /** The assignment and its engagement are not CANCELLED and in effect on the date (OD-1). */
@@ -138,6 +153,8 @@ export interface DayFacts {
   readonly sessions: readonly SessionRow[];
   readonly exceptions: readonly ExceptionRow[];
   readonly presence: readonly PresenceRow[];
+  /** Imam PRESENCE exception: computed by the day view's read only (absent: none shown). */
+  readonly presenceCoverage?: readonly PresenceCoverageRow[];
   readonly pending: { readonly pending: boolean; readonly retrying: boolean };
   /** The stored state of each owner day the view relies on (absent: no row). */
   readonly ownerDayStates: ReadonlyMap<string, DayState>;
@@ -322,6 +339,24 @@ export function buildDayView(f: DayFacts): AttendanceDayView {
         status: p.status,
         flagReason: p.flagReason,
         confirmedAt: p.confirmedAt.toISOString(),
+      })),
+    // Same visibility as `presence`: CLIPPED readers see only the duties of assignments they
+    // cover, and never the covering session (the Person's other work).
+    presenceCoverage: (f.presenceCoverage ?? [])
+      .filter((c) => full || covers(f, c.assignmentId, c.localDate, c.ownerProgramId))
+      .map((c) => ({
+        occurrenceId: c.occurrenceId,
+        scheduledStartAt: iso(c.scheduledStart),
+        provisional: c.provisional,
+        directlyConfirmed: c.directlyConfirmed,
+        session: full
+          ? {
+              startAt: iso(c.sessionStart),
+              endAt: c.sessionEnd === null ? null : iso(c.sessionEnd),
+              status: c.sessionStatus,
+              workLocationId: c.workLocationId,
+            }
+          : null,
       })),
     exceptions: exceptionsOf(f, coveredSet),
   };

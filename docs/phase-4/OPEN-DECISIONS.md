@@ -1269,6 +1269,7 @@ DECIDED by the Owner (recorded in DECISIONS.md, "Railway spending controls amend
 ### P4-D11 — What are the presence windows, and what happens outside them? (Blocks: 4.4)
 
 - **Owner decision (2026-11-18):** **APPROVED.** Configurable presence windows, initially 30 minutes before and 60 minutes after the scheduled start. Out-of-window and unscheduled confirmations are recorded and flagged.
+- **Owner decision (2027-01-01, Imam PRESENCE exception):** the initial window is **30 minutes before and 10 minutes after** the scheduled Salah start, both inclusive. It stays editable in the policy admin UI without a deployment or database work, through the existing policy scope, inheritance, effective-dated revisions, permissions and audit. Past confirmations keep the window and revision they were judged under. This supersedes "60 minutes after" below. See `docs/phase-4/IMAM-PRESENCE-EXCEPTION.md`. Out-of-window confirmations stay recorded and flagged (D5 option A). A TIMED session covering the scheduled start at the same location satisfies the duty (D1–D3 option A), as recorded in that document's §3.
 
 - **Recommended:**
   - the window opens 30 minutes before the start and closes 60 minutes after it, configurable per policy;

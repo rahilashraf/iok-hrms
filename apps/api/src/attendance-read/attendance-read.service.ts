@@ -3,6 +3,11 @@ import type { AttendanceDayView } from '@iok/contracts';
 import { AccessMutations, AccessRefusal } from '../access/access-mutation.js';
 import { AuthorizationService } from '../access/authorization.service.js';
 import type { EffectiveGrant } from '../access/authorization.types.js';
+import { coverageFor as presenceCoverageFor } from '../attendance-presence/presence-coverage.js';
+import {
+  liveConfirmations,
+  presenceResponsibilities,
+} from '../attendance-presence/presence-responsibilities.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { Clock } from '../common/clock.js';
@@ -30,6 +35,7 @@ import {
   type DayState,
   type ExceptionRow,
   type PairFacts,
+  type PresenceCoverageRow,
   type PresenceRow,
   type SessionRow,
 } from './attendance-day-view.js';
@@ -157,6 +163,7 @@ export class AttendanceReadService {
       pairs,
       readerPrograms: read.programs,
       load: (t, p, d, z) => this.loadFacts(t, p, d, z),
+      coverageAt: this.clock.now(),
     });
     return { view, personId, route, protectedPerson, me, dates: readDates(date) };
   }
@@ -342,9 +349,17 @@ export async function buildViewFor(
     readonly pairs: ReadonlyMap<string, PairFacts>;
     readonly readerPrograms: readonly string[];
     readonly load?: typeof loadDayFacts;
+    /**
+     * Imam PRESENCE exception: evaluate TIMED coverage of the date's PRESENCE duties at this
+     * instant (the day view only; timesheets and lists do not show it yet).
+     */
+    readonly coverageAt?: Date;
   },
 ): Promise<AttendanceDayView> {
   const facts = await (v.load ?? loadDayFacts)(tx, v.personId, v.date, v.tz);
+  const presenceCoverage = v.coverageAt
+    ? await loadPresenceCoverage(tx, v.personId, v.date, v.coverageAt)
+    : [];
   const authorizationIds = [
     ...new Set(facts.allocations.flatMap((a) => a.overlapAuthorizationIds)),
   ];
@@ -358,6 +373,7 @@ export async function buildViewFor(
   }
   return buildDayView({
     ...facts,
+    presenceCoverage,
     personId: v.personId,
     date: v.date,
     today: v.today,
@@ -366,6 +382,43 @@ export async function buildViewFor(
     pairs: v.pairs,
     readerPrograms: v.readerPrograms,
     authorizations,
+  });
+}
+
+/**
+ * Imam PRESENCE exception, Stage 1: the date's published PRESENCE duties covered by one of the
+ * Person's own TIMED sessions at `now` (`presence-coverage.ts`), read in the caller's snapshot
+ * and never stored. Each duty is listed once, whether or not it was also confirmed directly.
+ */
+export async function loadPresenceCoverage(
+  tx: Tx,
+  personId: string,
+  date: string,
+  now: Date,
+): Promise<PresenceCoverageRow[]> {
+  const duties = await presenceResponsibilities(tx, personId, date, date);
+  if (duties.length === 0) return [];
+  const covered = await presenceCoverageFor(tx, personId, duties, now);
+  if (covered.size === 0) return [];
+  const confirmed = await liveConfirmations(tx, personId, [...covered.keys()]);
+  return duties.flatMap((r) => {
+    const c = covered.get(r.occurrenceId);
+    if (!c) return [];
+    return [
+      {
+        occurrenceId: r.occurrenceId,
+        assignmentId: r.assignmentId,
+        ownerProgramId: r.ownerProgramId,
+        localDate: r.localDate,
+        scheduledStart: r.anchorStart.getTime(),
+        provisional: c.provisional,
+        directlyConfirmed: confirmed.has(r.occurrenceId),
+        sessionStart: c.sessionStart,
+        sessionEnd: c.sessionEnd,
+        sessionStatus: c.sessionStatus,
+        workLocationId: c.workLocationId,
+      },
+    ];
   });
 }
 

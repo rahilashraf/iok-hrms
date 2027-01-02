@@ -1,4 +1,5 @@
 import { raiseException } from '../attendance/attendance-exceptions.js';
+import { coverageFor } from '../attendance-presence/presence-coverage.js';
 import {
   liveConfirmations,
   presenceResponsibilities,
@@ -35,7 +36,9 @@ const MAX_WINDOW_AFTER_MS = 720 * 60_000;
  *    duties never appear), and for each one whose window closed in `(from, to]` after
  *    activation, with `notConfirmedException` on and no live confirmation: a REVIEW
  *    `PRESENCE_NOT_CONFIRMED` exception, deduplicated per (Person, occurrence, expectation
- *    fingerprint). No event is written; no confirmation is invented; it is a review prompt;
+ *    fingerprint). No event is written; no confirmation is invented; it is a review prompt.
+ *    A duty covered by one of the Person's own TIMED sessions at its location (Imam PRESENCE
+ *    exception, D1–D3; `presence-coverage.ts`) raises none;
  * 3. the watermark moves to `to` only when every Person-day of the chunk succeeded, and only from
  *    the value this run read (a concurrent instance cannot move it twice or backwards). A failure
  *    stops the run; the next tick retries the same chunk (idempotent through the dedupe key).
@@ -138,9 +141,19 @@ export class PresenceNotConfirmedJob {
           personId,
           due.map((r) => r.occurrenceId),
         );
+        // Imam PRESENCE exception, Stage 1 (D1–D3): a duty covered by one of the Person's own
+        // TIMED sessions at the same location raises no prompt. Coverage is computed here, never
+        // stored; a provisional (open-session) coverage that is later removed is re-evaluated by
+        // the derivation (`reevaluatePresencePrompts`).
+        const covered = await coverageFor(
+          tx,
+          personId,
+          due.filter((r) => !confirmed.has(r.occurrenceId)),
+          now,
+        );
         let raised = 0;
         for (const r of due) {
-          if (confirmed.has(r.occurrenceId)) continue;
+          if (confirmed.has(r.occurrenceId) || covered.has(r.occurrenceId)) continue;
           const inserted = await raiseException(tx, {
             personId,
             type: 'PRESENCE_NOT_CONFIRMED',

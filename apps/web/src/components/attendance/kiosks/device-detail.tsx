@@ -374,6 +374,10 @@ function EditDialog({
         disabled={locked}
         error={problems.location}
       />
+      <p className="-mt-2 text-sm text-ink-muted">
+        A kiosk that has recorded attendance keeps its work location, so its history is never
+        reinterpreted. To move it, register a new kiosk at the new location and revoke this one.
+      </p>
       <ActionsField
         value={actions}
         onChange={setActions}

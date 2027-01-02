@@ -272,6 +272,7 @@ export function AttendanceDayDetail({
     view.derivation.state === 'NONE' &&
     view.sessions.length === 0 &&
     view.presence.length === 0 &&
+    view.presenceCoverage.length === 0 &&
     view.assignments.length === 0;
   return (
     <div className="space-y-5">
@@ -315,6 +316,7 @@ export function AttendanceDayDetail({
           <AttendanceTimeline
             sessions={view.sessions}
             presence={view.presence}
+            coverage={view.presenceCoverage}
             expected={expected}
             expectedAvailable={expectedAvailable}
             nowMs={loadedAt}

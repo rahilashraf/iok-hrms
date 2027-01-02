@@ -85,7 +85,8 @@ export type AttendanceExceptionType = z.infer<typeof attendanceExceptionTypeSche
 export const ATTENDANCE_POLICY_DOCUMENTED_DEFAULTS = Object.freeze({
   maxSessionMinutes: 960,
   presenceWindowBeforeMinutes: 30,
-  presenceWindowAfterMinutes: 60,
+  // Owner decision 2027-01-01 (Imam PRESENCE exception): 30 before, 10 after, inclusive.
+  presenceWindowAfterMinutes: 10,
 });
 
 const minutes = (min: number, max: number) => z.number().int().min(min).max(max);
