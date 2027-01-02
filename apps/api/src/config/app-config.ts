@@ -51,6 +51,11 @@ export interface AppConfig {
       readonly perIp: number;
       readonly perAccount: number;
     };
+    /**
+     * SF-2 option A: minimum response time of a refused password sign-in, measured from the
+     * start of the attempt (monotonic clock). 0 disables the floor.
+     */
+    readonly loginFailureMinMs: number;
   };
   readonly accounts: {
     /** Web app origin used to build one-time links (`…/activate#token=…`). */
@@ -182,6 +187,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
         perIp: env.LOGIN_RATE_LIMIT_PER_IP,
         perAccount: env.LOGIN_RATE_LIMIT_PER_ACCOUNT,
       }),
+      loginFailureMinMs: env.LOGIN_FAILURE_MIN_MS,
     }),
     accounts: Object.freeze({
       publicUrl: env.APP_PUBLIC_URL ?? 'http://localhost:3000',

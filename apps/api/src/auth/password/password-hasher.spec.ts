@@ -102,6 +102,23 @@ describe('PasswordHasher', () => {
       expect(dummy.needsRehash(calls[0]?.hash ?? '')).toBe(false);
     });
 
+    it('creates the dummy hash at startup, so the first dummy verification only verifies', async () => {
+      const dummy = new PasswordHasher();
+      await dummy.onModuleInit();
+      const seen: string[] = [];
+      const real = dummy.verify.bind(dummy);
+      dummy.verify = async (passwordHash: string, password: string) => {
+        seen.push(passwordHash);
+        return real(passwordHash, password);
+      };
+      // No new hash is created after startup: the one made in onModuleInit is reused.
+      const before = (dummy as unknown as { dummyHash: Promise<string> }).dummyHash;
+      await dummy.verifyDummy(PASSWORD);
+      await dummy.onModuleInit(); // idempotent
+      expect((dummy as unknown as { dummyHash: Promise<string> }).dummyHash).toBe(before);
+      expect(seen).toEqual([await before]);
+    });
+
     it('cannot be satisfied by a malformed hash that fails fast', async () => {
       // verify() fails closed on malformed hashes *without* doing Argon2 work; the dummy hash
       // must therefore be well-formed (checked above) and genuinely verifiable: the same

@@ -4,6 +4,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { AuthController } from './auth.controller.js';
 import { AuthGuard } from './auth.guard.js';
 import { AuthService } from './auth.service.js';
+import { LoginFailureFloor } from './login-failure-floor.js';
 import { LoginProtection } from './login-protection.js';
 import { MfaController } from './mfa/mfa.controller.js';
 import { MfaService } from './mfa/mfa.service.js';
@@ -22,6 +23,7 @@ import { SessionService } from './session/session.service.js';
     AuthService,
     SessionService,
     LoginProtection,
+    LoginFailureFloor,
     PasswordHasher,
     PasswordPolicy,
     MfaService,

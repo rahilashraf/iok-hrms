@@ -154,14 +154,28 @@ export class PinHasher {
 
   /** The same effort as a real verification, for unknown, locked or suspended identities. */
   async verifyDummy(pin: string): Promise<void> {
-    this.dummy ??= argonHash(randomBytes(32).toString('hex'), ARGON2_PARAMETERS);
     try {
       await argonVerify(
-        await this.dummy,
+        await this.prepare(),
         pinMaterial(randomBytes(32), '00000000-0000-0000-0000-000000000000', pin),
       );
     } catch {
       // ignore
     }
+  }
+
+  /**
+   * Create the dummy hash once, ahead of the first request (see KioskIdentifyService), so
+   * the first unknown-identity attempt costs the same as later ones. A failure is not cached.
+   */
+  prepare(): Promise<string> {
+    if (this.dummy === undefined) {
+      const pending = argonHash(randomBytes(32).toString('hex'), ARGON2_PARAMETERS);
+      this.dummy = pending;
+      pending.catch(() => {
+        if (this.dummy === pending) this.dummy = undefined;
+      });
+    }
+    return this.dummy;
   }
 }

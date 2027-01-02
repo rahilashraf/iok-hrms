@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { hash, parseOptions, verify } from '@node-rs/argon2';
 
 /**
@@ -28,8 +28,18 @@ export function normalizePassword(password: string): string {
 }
 
 @Injectable()
-export class PasswordHasher {
+export class PasswordHasher implements OnModuleInit {
   private dummyHash: Promise<string> | undefined;
+
+  /**
+   * Create the dummy hash while the API starts, before it accepts requests. Otherwise the
+   * first unknown-account sign-in in each process also pays for creating it (one extra
+   * Argon2id hash), which makes that one response measurably slower. If Argon2 cannot hash
+   * here the API does not start: sign-in could not work anyway.
+   */
+  async onModuleInit(): Promise<void> {
+    await this.dummy();
+  }
 
   async hash(password: string): Promise<string> {
     return hash(normalizePassword(password), ARGON2_PARAMETERS);
@@ -49,8 +59,19 @@ export class PasswordHasher {
    * account, inactive account, locked account), so response time does not reveal which.
    */
   async verifyDummy(password: string): Promise<void> {
-    this.dummyHash ??= hash(randomBytes(32).toString('base64url'), ARGON2_PARAMETERS);
-    await this.verify(await this.dummyHash, password);
+    await this.verify(await this.dummy(), password);
+  }
+
+  /** The process-wide dummy hash; created once. A failed attempt is not cached. */
+  private dummy(): Promise<string> {
+    if (this.dummyHash === undefined) {
+      const pending = hash(randomBytes(32).toString('base64url'), ARGON2_PARAMETERS);
+      this.dummyHash = pending;
+      pending.catch(() => {
+        if (this.dummyHash === pending) this.dummyHash = undefined;
+      });
+    }
+    return this.dummyHash;
   }
 
   /** True when the stored hash was produced with different (older) parameters. */
