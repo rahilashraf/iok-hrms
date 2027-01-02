@@ -929,6 +929,200 @@ describe('Imam PRESENCE: automatic TIMED coverage (PostgreSQL)', () => {
   });
 
   // =============================================================================================
+  describe('D2 auto-closed breaks (Owner decision 2027-01-02): a clock-out that closes a break at the start does not cover', () => {
+    async function withDhuhr(date: string): Promise<{ m: Member; dutyId: string }> {
+      const m = await member({ office: true });
+      const d = await salah(m.masjid, date, '13:15', '13:45');
+      return { m, dutyId: d.id };
+    }
+    const coveredIds = async (personId: string, date: string) =>
+      (await dayView(personId, date)).presenceCoverage.map((c) => c.occurrenceId);
+    const promptStates = async (personId: string) =>
+      (await prompts(personId)).map((p) => [p.occurrenceId, p.status]);
+    const autoClosedBreaks = (personId: string) =>
+      prisma.sessionBreak.findMany({
+        where: { personId, session: { status: { not: 'VOID' } } },
+        select: { autoClosed: true },
+      });
+    async function dismiss(personId: string) {
+      const [p] = (await prompts(personId)).filter((x) => x.status === 'OPEN');
+      await freshOwner();
+      ok(
+        await call(owner)('post', `/attendance/exceptions/${p!.id}/resolve`, {
+          version: p!.version,
+          resolution: 'DISMISSED',
+          reason: 'Reviewed (synthetic)',
+        }),
+        200,
+        (v) => v,
+      );
+    }
+
+    it('kiosk clock-outs corrected to exactly the start: an auto-closed break does not cover; an explicit return or no break does', async () => {
+      const date = nextDay();
+      const auto = await withDhuhr(date); // break 13:00, never ended; clock-out 13:15
+      const both = await withDhuhr(date); // break 13:00–13:15 (explicit), clock-out 13:15
+      const plain = await withDhuhr(date); // no break; clock-out 13:15
+      const later = await withDhuhr(date); // break 13:00–13:15 (explicit), clock-out 16:00
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      for (const x of [auto, both, plain, later]) await act(x.m, 'CLOCK_IN');
+      moveTo(at(date, '11:00'));
+      const starts = new Map<Member, string>();
+      for (const x of [auto, both, later]) starts.set(x.m, (await act(x.m, 'BREAK_START')).eventId);
+      moveTo(at(date, '11:05'));
+      const ends = new Map<Member, string>();
+      for (const x of [both, later]) ends.set(x.m, (await act(x.m, 'BREAK_END')).eventId);
+      moveTo(at(date, '16:00'));
+      const outs = new Map<Member, string>();
+      // The kiosk clock-out closes `auto`'s open break automatically (auto_closed).
+      for (const x of [auto, both, plain, later])
+        outs.set(x.m, (await act(x.m, 'CLOCK_OUT')).eventId);
+      expect(await autoClosedBreaks(auto.m.id)).toEqual([{ autoClosed: true }]);
+      expect(await autoClosedBreaks(both.m.id)).toEqual([{ autoClosed: false }]);
+
+      // A supervisor corrects each to its exact instants (clock-out first, then break end, then
+      // break start, so the chronology holds at every step).
+      moveTo(at(date, '16:30'));
+      for (const x of [auto, both, plain]) await correct(outs.get(x.m)!, at(date, '13:15'));
+      for (const x of [both, later]) await correct(ends.get(x.m)!, at(date, '13:15'));
+      for (const x of [auto, both, later]) await correct(starts.get(x.m)!, at(date, '13:00'));
+      // The corrected auto-closed break still ends with the (corrected) clock-out.
+      expect(await autoClosedBreaks(auto.m.id)).toEqual([{ autoClosed: true }]);
+      await recomputeAll();
+      await detectAll();
+      await recomputeAll();
+
+      expect(await coveredIds(auto.m.id, date)).toEqual([]);
+      expect(await promptStates(auto.m.id)).toEqual([[auto.dutyId, 'OPEN']]);
+      for (const x of [both, plain, later]) {
+        expect(await coveredIds(x.m.id, date)).toEqual([x.dutyId]);
+        expect(await prompts(x.m.id)).toEqual([]);
+      }
+    });
+
+    it('supervisor-entered clock-outs: coverage is recalculated, the prompt is raised once and never duplicated', async () => {
+      const date = nextDay();
+      const auto = await withDhuhr(date); // paper: break from 13:00, clock-out 13:15
+      const both = await withDhuhr(date); // paper: break 13:00–13:15, clock-out 13:16
+      const plain = await withDhuhr(date); // paper: clock-out 13:15
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      for (const x of [auto, both, plain]) await act(x.m, 'CLOCK_IN');
+      // At the window's close each open session covers provisionally: no prompt.
+      moveTo(at(date, '13:26'));
+      await detectAll();
+      await recomputeAll();
+      for (const x of [auto, both, plain]) {
+        expect(await coveredIds(x.m.id, date)).toEqual([x.dutyId]);
+        expect(await prompts(x.m.id)).toEqual([]);
+      }
+
+      // Later the supervisor enters the paper sheet (backdated manual events).
+      moveTo(at(date, '16:30'));
+      await manual(auto.m.id, 'BREAK_START', at(date, '13:00'));
+      const autoOut = await manual(auto.m.id, 'CLOCK_OUT', at(date, '13:15'));
+      await manual(both.m.id, 'BREAK_START', at(date, '13:00'));
+      await manual(both.m.id, 'BREAK_END', at(date, '13:15'));
+      // Manual entry needs each event strictly after the last, so a clock-out at the same instant
+      // as the return is refused here (a correction can set it; see the previous test).
+      await freshOwner();
+      problem(
+        await call(owner)(
+          'post',
+          '/attendance/events',
+          {
+            personId: both.m.id,
+            type: 'CLOCK_OUT',
+            occurredAt: new Date(at(date, '13:15')).toISOString(),
+            reason: 'Synthetic paper sheet',
+          },
+          randomUUID(),
+        ),
+        409,
+        'ATTENDANCE_CHRONOLOGY',
+      );
+      await manual(both.m.id, 'CLOCK_OUT', at(date, '13:16'));
+      await manual(plain.m.id, 'CLOCK_OUT', at(date, '13:15'));
+      expect(await autoClosedBreaks(auto.m.id)).toEqual([{ autoClosed: true }]);
+      expect(await autoClosedBreaks(both.m.id)).toEqual([{ autoClosed: false }]);
+      await recomputeAll();
+      await recomputeAll();
+      await detectAll();
+
+      // The auto-closed break removes the provisional coverage: raised once.
+      expect(await coveredIds(auto.m.id, date)).toEqual([]);
+      expect((await prompts(auto.m.id)).map((p) => [p.occurrenceId, p.status, p.details])).toEqual([
+        [auto.dutyId, 'OPEN', { role: 'ORIGINAL', cause: 'TIMED_COVERAGE_REMOVED' }],
+      ]);
+      // An explicit return at the start, or a clock-out at the start with no break: still covered,
+      // no prompt.
+      for (const x of [both, plain]) {
+        expect(await coveredIds(x.m.id, date)).toEqual([x.dutyId]);
+        expect(await prompts(x.m.id)).toEqual([]);
+      }
+
+      // Repeated recalculation and detection add nothing (idempotent, no duplicate).
+      await recomputeAll();
+      await detectAll();
+      await recomputeAll();
+      expect(await promptStates(auto.m.id)).toEqual([[auto.dutyId, 'OPEN']]);
+
+      // Dismissed; then the clock-out is corrected later and back again. The Person was on the
+      // break throughout, never covered since the dismissal: no new prompt.
+      moveTo(at(date, '16:40'));
+      await dismiss(auto.m.id);
+      await recomputeAll();
+      moveTo(at(date, '16:50'));
+      const moved = await correct(autoOut.eventId, at(date, '13:20'));
+      await recomputeAll();
+      await recomputeAll();
+      await detectAll();
+      moveTo(at(date, '17:00'));
+      await correct(moved.eventId, at(date, '13:15'));
+      await recomputeAll();
+      await recomputeAll();
+      await detectAll();
+      expect(await coveredIds(auto.m.id, date)).toEqual([]);
+      expect(await promptStates(auto.m.id)).toEqual([[auto.dutyId, 'DISMISSED']]);
+    });
+
+    it('D6: a prompt dismissed during an open break is not re-raised when a backdated clock-out closes the break at or before the start', async () => {
+      const date = nextDay();
+      const atStart = await withDhuhr(date); // clock-out entered at 13:15
+      const before = await withDhuhr(date); // clock-out entered at 13:10
+      await publish(masjid, date);
+      moveTo(at(date, '09:00'));
+      for (const x of [atStart, before]) await act(x.m, 'CLOCK_IN');
+      moveTo(at(date, '13:00'));
+      for (const x of [atStart, before]) await act(x.m, 'BREAK_START');
+      // On an open break when the window closes: not covered, the prompt is raised.
+      moveTo(at(date, '13:26'));
+      await detectAll();
+      await recomputeAll();
+      for (const x of [atStart, before]) {
+        expect(await promptStates(x.m.id)).toEqual([[x.dutyId, 'OPEN']]);
+      }
+      moveTo(at(date, '14:00'));
+      for (const x of [atStart, before]) await dismiss(x.m.id);
+      await recomputeAll();
+      // The supervisor enters the forgotten clock-outs; each closes the open break.
+      moveTo(at(date, '16:30'));
+      await manual(atStart.m.id, 'CLOCK_OUT', at(date, '13:15'));
+      await manual(before.m.id, 'CLOCK_OUT', at(date, '13:10'));
+      await recomputeAll();
+      await recomputeAll();
+      await detectAll();
+      for (const x of [atStart, before]) {
+        expect(await autoClosedBreaks(x.m.id)).toEqual([{ autoClosed: true }]);
+        expect(await coveredIds(x.m.id, date)).toEqual([]);
+        // Nothing covered it when it was dismissed, so nothing was removed: no re-raise.
+        expect(await promptStates(x.m.id)).toEqual([[x.dutyId, 'DISMISSED']]);
+      }
+    });
+  });
+
+  // =============================================================================================
   describe('D1 safeguard: missing clock-out', () => {
     it('an open session covers provisionally; once unresolved it covers only up to its last evidence; a clock-out restores it', async () => {
       const date = nextDay();

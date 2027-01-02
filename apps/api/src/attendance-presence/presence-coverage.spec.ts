@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type CoverageBreak,
   type CoverageSession,
   coverageOf,
   coverageRemovedSince,
@@ -33,6 +34,7 @@ const session = (over: Partial<CoverageSession> = {}): CoverageSession => ({
   ...over,
 });
 const NOW = new Date(T + 120 * MIN);
+const auto = (start: number, end: number): CoverageBreak => ({ start, end, autoClosed: true });
 
 describe('presence coverage (Imam exception D1–D3)', () => {
   it('D1: a closed session in progress at the scheduled start covers it, inclusive at both ends', () => {
@@ -73,8 +75,8 @@ describe('presence coverage (Imam exception D1–D3)', () => {
       status: 'UNRESOLVED',
       end: null,
       breaks: [
-        { start: T - 30 * MIN, end: T - 20 * MIN },
-        { start: T + 30 * MIN, end: T + 40 * MIN },
+        { start: T - 30 * MIN, end: T - 20 * MIN, autoClosed: false },
+        { start: T + 30 * MIN, end: T + 40 * MIN, autoClosed: false },
       ],
     });
     expect(lastRecordedEvidence(withBreak)).toBe(T + 40 * MIN);
@@ -83,7 +85,7 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     const openBreak = session({
       status: 'UNRESOLVED',
       end: null,
-      breaks: [{ start: T - 5 * MIN, end: null }],
+      breaks: [{ start: T - 5 * MIN, end: null, autoClosed: false }],
     });
     expect(lastRecordedEvidence(openBreak)).toBe(T - 5 * MIN);
     expect(coverageOf(duty(), [openBreak], NOW)).toBeNull();
@@ -93,14 +95,14 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     const backAtStart = session({
       status: 'UNRESOLVED',
       end: null,
-      breaks: [{ start: T - 15 * MIN, end: T }],
+      breaks: [{ start: T - 15 * MIN, end: T, autoClosed: false }],
     });
     expect(lastRecordedEvidence(backAtStart)).toBe(T);
     expect(coverageOf(duty(), [backAtStart], NOW)).not.toBeNull();
     const backJustBefore = session({
       status: 'UNRESOLVED',
       end: null,
-      breaks: [{ start: T - 15 * MIN, end: T - 1 }],
+      breaks: [{ start: T - 15 * MIN, end: T - 1, autoClosed: false }],
     });
     expect(coverageOf(duty(), [backJustBefore], NOW)).toBeNull();
   });
@@ -110,43 +112,110 @@ describe('presence coverage (Imam exception D1–D3)', () => {
   });
 
   it('D2 (Owner decision 2027-01-02): break start ≤ start < break end; a break ending exactly at the start is back on duty', () => {
-    const at = (b: { start: number; end: number | null }) =>
-      coverageOf(duty(), [session({ breaks: [b] })], NOW);
+    const at = (b: CoverageBreak) => coverageOf(duty(), [session({ breaks: [b] })], NOW);
     // Spanning the start: on break.
-    expect(at({ start: T - 10 * MIN, end: T + 10 * MIN })).toBeNull();
+    expect(at({ start: T - 10 * MIN, end: T + 10 * MIN, autoClosed: false })).toBeNull();
     // Ending immediately before the start: covered.
-    expect(at({ start: T - 10 * MIN, end: T - MIN })).not.toBeNull();
-    expect(at({ start: T - 10 * MIN, end: T - 1 })).not.toBeNull();
+    expect(at({ start: T - 10 * MIN, end: T - MIN, autoClosed: false })).not.toBeNull();
+    expect(at({ start: T - 10 * MIN, end: T - 1, autoClosed: false })).not.toBeNull();
     // Ending exactly at the start: back on duty, covered (end-exclusive).
-    expect(at({ start: T - 10 * MIN, end: T })).not.toBeNull();
-    expect(onBreakAt({ breaks: [{ start: T - 10 * MIN, end: T }] }, T)).toBe(false);
+    expect(at({ start: T - 10 * MIN, end: T, autoClosed: false })).not.toBeNull();
+    expect(
+      onBreakAt({ breaks: [{ start: T - 10 * MIN, end: T, autoClosed: false }] }, T, true),
+    ).toBe(false);
     // Ending immediately after the start: on break.
-    expect(at({ start: T - 10 * MIN, end: T + 1 })).toBeNull();
-    expect(at({ start: T - 10 * MIN, end: T + MIN })).toBeNull();
+    expect(at({ start: T - 10 * MIN, end: T + 1, autoClosed: false })).toBeNull();
+    expect(at({ start: T - 10 * MIN, end: T + MIN, autoClosed: false })).toBeNull();
     // Starting exactly at the start: on break (start-inclusive).
-    expect(at({ start: T, end: T + 10 * MIN })).toBeNull();
-    expect(onBreakAt({ breaks: [{ start: T, end: T + 10 * MIN }] }, T)).toBe(true);
+    expect(at({ start: T, end: T + 10 * MIN, autoClosed: false })).toBeNull();
+    expect(
+      onBreakAt({ breaks: [{ start: T, end: T + 10 * MIN, autoClosed: false }] }, T, true),
+    ).toBe(true);
     // Starting immediately after the start: covered.
-    expect(at({ start: T + 1, end: T + 10 * MIN })).not.toBeNull();
-    expect(at({ start: T + MIN, end: T + 10 * MIN })).not.toBeNull();
+    expect(at({ start: T + 1, end: T + 10 * MIN, autoClosed: false })).not.toBeNull();
+    expect(at({ start: T + MIN, end: T + 10 * MIN, autoClosed: false })).not.toBeNull();
     // Open breaks started before or exactly at the start: on break; after it: not.
-    expect(onBreakAt({ breaks: [{ start: T - 1, end: null }] }, T)).toBe(true);
-    expect(onBreakAt({ breaks: [{ start: T, end: null }] }, T)).toBe(true);
-    expect(onBreakAt({ breaks: [{ start: T + 1, end: null }] }, T)).toBe(false);
+    expect(onBreakAt({ breaks: [{ start: T - 1, end: null, autoClosed: false }] }, T, true)).toBe(
+      true,
+    );
+    expect(onBreakAt({ breaks: [{ start: T, end: null, autoClosed: false }] }, T, true)).toBe(true);
+    expect(onBreakAt({ breaks: [{ start: T + 1, end: null, autoClosed: false }] }, T, true)).toBe(
+      false,
+    );
     expect(
       coverageOf(
         duty(),
-        [session({ status: 'OPEN', end: null, breaks: [{ start: T - MIN, end: null }] })],
+        [
+          session({
+            status: 'OPEN',
+            end: null,
+            breaks: [{ start: T - MIN, end: null, autoClosed: false }],
+          }),
+        ],
         NOW,
       ),
     ).toBeNull();
     expect(
       coverageOf(
         duty(),
-        [session({ status: 'OPEN', end: null, breaks: [{ start: T, end: null }] })],
+        [
+          session({
+            status: 'OPEN',
+            end: null,
+            breaks: [{ start: T, end: null, autoClosed: false }],
+          }),
+        ],
         NOW,
       ),
     ).toBeNull();
+  });
+
+  it('D2 (Owner decision 2027-01-02, auto-closed breaks): a break closed only by the clock-out at the start still prevents coverage', () => {
+    const explicit = (start: number, end: number | null): CoverageBreak => ({
+      start,
+      end,
+      autoClosed: false,
+    });
+    const closedAt = (end: number, breaks: CoverageBreak[]) =>
+      coverageOf(duty(), [session({ end, closedAt: end + 30 * MIN, breaks })], NOW);
+    // Automatic closure at exactly the start: the Person never returned, so not covered.
+    expect(closedAt(T, [auto(T - 15 * MIN, T)])).toBeNull();
+    expect(onBreakAt({ breaks: [auto(T - 15 * MIN, T)] }, T, true)).toBe(true);
+    // Explicit return exactly at the start: covered (unchanged).
+    expect(closedAt(T + 60 * MIN, [explicit(T - 15 * MIN, T)])).not.toBeNull();
+    // Explicit return, then the clock-out, both exactly at the start: covered.
+    expect(closedAt(T, [explicit(T - 15 * MIN, T)])).not.toBeNull();
+    // A clock-out exactly at the start with no active break: covered (unchanged).
+    expect(closedAt(T, [])).not.toBeNull();
+    expect(closedAt(T, [explicit(T - 30 * MIN, T - 20 * MIN)])).not.toBeNull();
+    // An auto-closed break that started after the start does not reach back to it.
+    expect(onBreakAt({ breaks: [auto(T + 1, T + 10 * MIN)] }, T, true)).toBe(false);
+    // An auto-closed break's end is the clock-out, not a recorded return: without the
+    // clock-out (an earlier state, D6) the break was still open, and it is no evidence.
+    expect(onBreakAt({ breaks: [auto(T - 20 * MIN, T - 10 * MIN)] }, T, false)).toBe(true);
+    expect(onBreakAt({ breaks: [auto(T - 20 * MIN, T - 10 * MIN)] }, T, true)).toBe(false);
+    expect(lastRecordedEvidence({ start: T - 60 * MIN, breaks: [auto(T - 20 * MIN, T)] })).toBe(
+      T - 20 * MIN,
+    );
+  });
+
+  it('D6 with auto-closed breaks: a backdated clock-out that closes an open break is not a removal', () => {
+    const decided = new Date(T + 30 * MIN);
+    // OPEN with an open break at the decision (not covered then); a clock-out recorded later
+    // closes the break automatically, at or before the start.
+    for (const end of [T, T - 5 * MIN]) {
+      const s = session({ end, closedAt: T + 45 * MIN, breaks: [auto(T - 20 * MIN, end)] });
+      expect(coverageOf(duty(), [s], NOW)).toBeNull();
+      expect(coverageRemovedSince(duty(), [s], decided)).toBe(false);
+    }
+    // The same with a recorded return before the start: covering at the decision, so a removal
+    // once the backdated clock-out ends the session before the start (unchanged, review H1).
+    const returned = session({
+      end: T - 5 * MIN,
+      closedAt: T + 45 * MIN,
+      breaks: [{ start: T - 20 * MIN, end: T - 10 * MIN, autoClosed: false }],
+    });
+    expect(coverageRemovedSince(duty(), [returned], decided)).toBe(true);
   });
 
   it('D3: the clock-in kiosk location must equal the duty location; unknown on either side never covers', () => {
@@ -232,7 +301,7 @@ describe('presence coverage (Imam exception D1–D3)', () => {
       end: T - 15 * MIN,
       closedAt: T + 45 * MIN,
       unresolvedAt: T + 20 * MIN,
-      breaks: [{ start: T + 5 * MIN, end: T + 10 * MIN }],
+      breaks: [{ start: T + 5 * MIN, end: T + 10 * MIN, autoClosed: false }],
     });
     expect(coverageRemovedSince(duty(), [resolved], decided)).toBe(true);
     // A session closed after the decision that still covers is not a removal by itself (the

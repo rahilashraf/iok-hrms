@@ -26,8 +26,10 @@ type Reader = Prisma.TransactionClient;
  *     of its clock-in and its breaks' recorded starts and ends — so a forgotten clock-out never
  *     covers later duties; the session's horizon is a maximum, not evidence of presence;
  * - the Person is not on a recorded break at `t` (break start ≤ `t` < break end: start-inclusive,
- *   end-exclusive, so a break that ends exactly at `t` no longer prevents coverage; an open break
- *   has no end), so a Person on break confirms separately (D2; Owner decision 2027-01-02).
+ *   end-exclusive, so a break explicitly ended exactly at `t` no longer prevents coverage; an open
+ *   break has no end; a break closed only by the clock-out, with no recorded return, still
+ *   prevents coverage at the clock-out instant), so a Person on break confirms separately (D2;
+ *   Owner decisions 2027-01-02).
  * Coverage by an OPEN or UNRESOLVED session is **provisional**: it is re-evaluated when the
  * session is closed, corrected, voided or resolved.
  */
@@ -35,6 +37,12 @@ type Reader = Prisma.TransactionClient;
 export interface CoverageBreak {
   readonly start: number;
   readonly end: number | null;
+  /**
+   * Ended only because the session's clock-out closed it (`session_breaks.auto_closed`: its end
+   * event is the session's CLOCK_OUT, not a BREAK_END; enforced by the database). The Person never
+   * recorded a return from this break, so its end is the clock-out, not a return to duty.
+   */
+  readonly autoClosed: boolean;
 }
 
 export interface CoverageSession {
@@ -81,23 +89,38 @@ export interface PresenceCoverage {
 
 /**
  * The latest recorded evidence of a session with no clock-out: its clock-in and its breaks'
- * recorded starts and ends. The horizon is a maximum length, never evidence.
+ * recorded starts and ends. The horizon is a maximum length, never evidence. An auto-closed
+ * break's end is the clock-out, which a session judged without its clock-out does not have.
  */
 export function lastRecordedEvidence(s: Pick<CoverageSession, 'start' | 'breaks'>): number {
   let last = s.start;
   for (const b of s.breaks) {
-    last = Math.max(last, b.start, b.end ?? b.start);
+    last = Math.max(last, b.start, b.autoClosed ? b.start : (b.end ?? b.start));
   }
   return last;
 }
 
 /**
- * On a recorded break at `t` (D2; Owner decision 2027-01-02): break start ≤ `t` < break end,
- * start-inclusive and end-exclusive. A Person whose break ends exactly at `t` is back on duty; an
- * open break (no end) that started at or before `t` still counts.
+ * On a recorded break at `t` (D2; Owner decisions 2027-01-02):
+ * - an explicitly ended break covers break start ≤ `t` < break end (start-inclusive,
+ *   end-exclusive): a Person whose recorded return is exactly at `t` is back on duty;
+ * - an open break (no end) that started at or before `t` counts;
+ * - a break closed automatically by the clock-out covers break start ≤ `t` ≤ clock-out: the
+ *   Person never returned from it, so a clock-out exactly at `t` does not put them back on duty.
+ * `clockedOut` is whether the session is judged with its clock-out (CLOSED). Judged without it
+ * (OPEN or UNRESOLVED at an earlier instant, D6), an auto-closed break was still open then.
  */
-export function onBreakAt(s: Pick<CoverageSession, 'breaks'>, t: number): boolean {
-  return s.breaks.some((b) => b.start <= t && (b.end === null || t < b.end));
+export function onBreakAt(
+  s: Pick<CoverageSession, 'breaks'>,
+  t: number,
+  clockedOut: boolean,
+): boolean {
+  return s.breaks.some((b) => {
+    if (b.start > t) return false;
+    if (b.end === null) return true;
+    if (b.autoClosed) return !clockedOut || t <= b.end;
+    return t < b.end;
+  });
 }
 
 /**
@@ -127,7 +150,7 @@ export function sessionCovers(
       if (t > s.horizon || t > lastRecordedEvidence(s)) return false;
       break;
   }
-  return !onBreakAt(s, t);
+  return !onBreakAt(s, t, status === 'CLOSED');
 }
 
 /**
@@ -227,7 +250,7 @@ export async function loadCoverageSessions(
       voided_at: Date | null;
       unresolved_at: Date | null;
       closed_at: Date | null;
-      breaks: { s: string; e: string | null }[];
+      breaks: { s: string; e: string | null; a: boolean }[];
     }[]
   >`
     SELECT s.id, s.status::text AS status, s.start_at, s.end_at, s.horizon_at,
@@ -235,7 +258,8 @@ export async function loadCoverageSessions(
            ue.occurred_at AS unresolved_at, ee.received_at AS closed_at,
            coalesce((SELECT json_agg(json_build_object(
                        's', to_char(b.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                       'e', to_char(b.end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+                       'e', to_char(b.end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                       'a', b.auto_closed)
                      ORDER BY b.start_at, b.id)
                      FROM session_breaks b WHERE b.session_id = s.id), '[]'::json) AS breaks
     FROM timed_sessions s
@@ -258,6 +282,7 @@ export async function loadCoverageSessions(
     breaks: r.breaks.map((b) => ({
       start: Date.parse(b.s),
       end: b.e === null ? null : Date.parse(b.e),
+      autoClosed: b.a,
     })),
     createdAt: r.created_at.getTime(),
     voidedAt: r.voided_at ? r.voided_at.getTime() : null,
