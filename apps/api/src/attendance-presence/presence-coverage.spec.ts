@@ -87,6 +87,22 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     });
     expect(lastRecordedEvidence(openBreak)).toBe(T - 5 * MIN);
     expect(coverageOf(duty(), [openBreak], NOW)).toBeNull();
+    // D1 with D2 (2027-01-02): the last evidence is a break ending exactly at the start. The
+    // evidence reaches the start and the Person is back on duty there, so it covers; one
+    // millisecond earlier it does not reach the start.
+    const backAtStart = session({
+      status: 'UNRESOLVED',
+      end: null,
+      breaks: [{ start: T - 15 * MIN, end: T }],
+    });
+    expect(lastRecordedEvidence(backAtStart)).toBe(T);
+    expect(coverageOf(duty(), [backAtStart], NOW)).not.toBeNull();
+    const backJustBefore = session({
+      status: 'UNRESOLVED',
+      end: null,
+      breaks: [{ start: T - 15 * MIN, end: T - 1 }],
+    });
+    expect(coverageOf(duty(), [backJustBefore], NOW)).toBeNull();
   });
 
   it('D1: a voided session never covers', () => {

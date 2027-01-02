@@ -61,7 +61,7 @@ A TIMED session of the same Person covers a published PRESENCE occurrence with s
 
 ## 4. Test matrix (synthetic Persons only; run locally)
 
-Unit (`presence-coverage.spec.ts`): inclusive bounds; open and provisional sessions; an unresolved session limited to its last evidence; void; breaks (start-inclusive, end-exclusive, with each boundary ±1 minute and open breaks); same, other and unknown locations; multiple sessions; coverage removal since a prompt closed; a DST day.
+Unit (`presence-coverage.spec.ts`): inclusive bounds; open and provisional sessions; an unresolved session limited to its last evidence; void; breaks (start-inclusive, end-exclusive, with each boundary ±1 ms and ±1 minute, open breaks, and an unresolved session whose last evidence is a break ending exactly at the start); same, other and unknown locations; multiple sessions; coverage removal since a prompt closed; a DST day.
 
 Integration (`test/attendance-presence-coverage.int-spec.ts`):
 
