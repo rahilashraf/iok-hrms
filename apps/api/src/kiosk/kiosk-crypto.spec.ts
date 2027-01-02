@@ -119,6 +119,15 @@ describe('kiosk cryptography (Batch 4.2)', () => {
     );
   });
 
+  it('prepares the dummy PIN hash once, with production parameters, and reuses it', async () => {
+    const hasher = new PinHasher();
+    const first = hasher.prepare();
+    expect(hasher.prepare()).toBe(first);
+    expect(await first).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+    await hasher.verifyDummy('482913');
+    expect(hasher.prepare()).toBe(first);
+  });
+
   it('number HMACs depend on the pepper; PINs are well-formed and never trivial', () => {
     const a = numberHmac({ version: 1, key: randomBytes(32) }, '01234');
     const b = numberHmac({ version: 1, key: randomBytes(32) }, '01234');

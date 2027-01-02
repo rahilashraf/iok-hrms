@@ -178,6 +178,9 @@ export const envSchema = z
     LOGIN_RATE_LIMIT_WINDOW_MS: boundedInt(60_000, 86_400_000, 900_000),
     LOGIN_RATE_LIMIT_PER_IP: boundedInt(1, 10_000, 50),
     LOGIN_RATE_LIMIT_PER_ACCOUNT: boundedInt(1, 1000, 10),
+    LOGIN_FAILURE_MIN_MS: boundedInt(0, 2000, 300).describe(
+      'SF-2 option A: a refused sign-in responds no sooner than this many milliseconds after it started (timer wait; 0 disables). Successful sign-ins and 429 responses are not delayed.',
+    ),
 
     // Invitations, activation and administrator-assisted password reset (Batch 5).
     APP_PUBLIC_URL: z
@@ -356,6 +359,14 @@ export const envSchema = z
           code: 'custom',
           path: ['RATE_LIMIT_ENABLED'],
           message: 'must not be false in production',
+        });
+      }
+      // SF-2 option A: the failed sign-in floor is a security control; never off in production.
+      if (env.LOGIN_FAILURE_MIN_MS === 0) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['LOGIN_FAILURE_MIN_MS'],
+          message: 'must not be 0 in production',
         });
       }
       if (env.KIOSK_PIN_PEPPER && SYNTHETIC_PIN_PEPPERS.includes(env.KIOSK_PIN_PEPPER)) {

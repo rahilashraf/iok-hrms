@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import {
   KIOSK_INTERACTION_MAX_ACTIONS,
   KIOSK_INTERACTION_TTL_MS,
@@ -154,7 +154,7 @@ function interactionExpired(): AppException {
  * committed before the response. The PIN is never stored or logged.
  */
 @Injectable()
-export class KioskIdentifyService {
+export class KioskIdentifyService implements OnModuleInit {
   private readonly hasher = new PinHasher();
 
   constructor(
@@ -163,6 +163,11 @@ export class KioskIdentifyService {
     private readonly deviceAuth: KioskDeviceAuth,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
+
+  /** Create the dummy PIN hash before the API accepts requests (equal cost from the first). */
+  async onModuleInit(): Promise<void> {
+    await this.hasher.prepare();
+  }
 
   async identify(ctx: DeviceContext, body: KioskIdentifyRequest): Promise<KioskIdentifyResponse> {
     const pepper = this.config.kiosk.pepper;

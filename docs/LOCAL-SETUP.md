@@ -78,6 +78,7 @@ never needed or committed for tests.
 | `LOGIN_RATE_LIMIT_WINDOW_MS`                                                              | `900000`                | Sign-in rate-limit window                                                 |
 | `LOGIN_RATE_LIMIT_PER_IP`                                                                 | `50`                    | Sign-in attempts per client IP per window                                 |
 | `LOGIN_RATE_LIMIT_PER_ACCOUNT`                                                            | `10`                    | Sign-in attempts per email per window                                     |
+| `LOGIN_FAILURE_MIN_MS`                                                                    | `300`                   | Minimum response time of a refused sign-in (0–2000; 0 refused in prod)    |
 | `APP_PUBLIC_URL`                                                                          | `http://localhost:3000` | Web app origin used in activation and reset links (prod: required, https) |
 | `INVITATION_TTL_HOURS`                                                                    | `72`                    | Invitation link lifetime (1–720)                                          |
 | `PASSWORD_RESET_TTL_MINUTES`                                                              | `60`                    | Reset link lifetime (10–1440)                                             |

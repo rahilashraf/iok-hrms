@@ -169,7 +169,26 @@ describe('loadConfig', () => {
       expect(auth.allowedOrigins).toEqual(['http://localhost:3000', 'http://127.0.0.1:3000']);
       expect(auth.lockout).toEqual({ threshold: 5, baseSeconds: 60, maxSeconds: 1800 });
       expect(auth.loginRateLimit).toEqual({ windowMs: 900_000, perIp: 50, perAccount: 10 });
+      expect(auth.loginFailureMinMs).toBe(300);
     });
+
+    it('parses the failed sign-in floor at its bounds (SF-2 option A)', () => {
+      expect(loadConfig({ ...validEnv, LOGIN_FAILURE_MIN_MS: '0' }).auth.loginFailureMinMs).toBe(0);
+      expect(loadConfig({ ...validEnv, LOGIN_FAILURE_MIN_MS: '2000' }).auth.loginFailureMinMs).toBe(
+        2000,
+      );
+      expect(loadConfig(productionEnv).auth.loginFailureMinMs).toBe(300);
+    });
+
+    it.each([['-1'], ['2001'], ['12.5'], ['abc']])(
+      'rejects LOGIN_FAILURE_MIN_MS=%s without echoing the value',
+      (value) => {
+        const error = captureError({ ...validEnv, LOGIN_FAILURE_MIN_MS: value });
+        expect(error.problems).toEqual([
+          'LOGIN_FAILURE_MIN_MS must be an integer between 0 and 2000',
+        ]);
+      },
+    );
 
     it('uses a Secure __Host- cookie in production', () => {
       const { auth } = loadConfig(productionEnv);
@@ -195,6 +214,7 @@ describe('loadConfig', () => {
       [{ TRUST_PROXY_HOPS: '0' }, 'TRUST_PROXY_HOPS must be 1 in production'],
       [{ TRUST_PROXY_HOPS: '2' }, 'TRUST_PROXY_HOPS must be 1 in production'],
       [{ RATE_LIMIT_ENABLED: 'false' }, 'RATE_LIMIT_ENABLED must not be false in production'],
+      [{ LOGIN_FAILURE_MIN_MS: '0' }, 'LOGIN_FAILURE_MIN_MS must not be 0 in production'],
     ])('rejects unsafe production settings %o', (overrides, message) => {
       const error = captureError({ ...productionEnv, ...overrides });
       expect(error.problems.join('\n')).toContain(message);
