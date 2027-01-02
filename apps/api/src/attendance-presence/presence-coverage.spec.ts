@@ -249,6 +249,53 @@ describe('presence coverage (Imam exception D1–D3)', () => {
     expect(coverageRemovedSince(duty(), [lateReturn], new Date(decided))).toBe(false);
     // A recorded return before the decision: covering then, so a removal once the backdated
     // clock-out ends the session before the start (unchanged, review H1).
+    // UNRESOLVED at the decision: its last evidence is a break end recorded only after the
+    // decision (a backdated BREAK_END), so at the decision the break was open and its evidence
+    // stopped at the break start, before the start: nothing covered, no removal.
+    const lateEvidence = session({
+      end: T - 5 * MIN,
+      closedAt: T + 45 * MIN,
+      unresolvedAt: T + 20 * MIN,
+      breaks: [recorded(T - 20 * MIN, T + 5 * MIN, false, T - 20 * MIN, T + 40 * MIN)],
+    });
+    expect(coverageRemovedSince(duty(), [lateEvidence], new Date(decided))).toBe(false);
+    // A break after the start, fully recorded before the decision: its end was evidence then,
+    // so the UNRESOLVED session covered, and closing it before the start is a removal.
+    const evidenceAfter = (endRecordedAt: number) =>
+      session({
+        end: T - 5 * MIN,
+        closedAt: T + 45 * MIN,
+        unresolvedAt: T + 20 * MIN,
+        breaks: [recorded(T + 5 * MIN, T + 10 * MIN, false, T + 5 * MIN, endRecordedAt)],
+      });
+    expect(coverageRemovedSince(duty(), [evidenceAfter(T + 10 * MIN)], new Date(decided))).toBe(
+      true,
+    );
+    // Evidence after the start but its break start recorded after the decision: no evidence then.
+    expect(
+      coverageRemovedSince(
+        duty(),
+        [
+          session({
+            end: T - 5 * MIN,
+            closedAt: T + 45 * MIN,
+            unresolvedAt: T + 20 * MIN,
+            breaks: [recorded(T + 5 * MIN, T + 10 * MIN, false, T + 40 * MIN, T + 40 * MIN)],
+          }),
+        ],
+        new Date(decided),
+      ),
+    ).toBe(false);
+    // VOID after the decision: judged with the breaks recorded then. A paper break over the
+    // start recorded after the decision did not exist; one recorded before did.
+    const voided = (recordedAt: number) =>
+      session({
+        status: 'VOID',
+        voidedAt: T + 50 * MIN,
+        breaks: [recorded(T - 10 * MIN, T + 10 * MIN, false, recordedAt, recordedAt)],
+      });
+    expect(coverageRemovedSince(duty(), [voided(T + 40 * MIN)], new Date(decided))).toBe(true);
+    expect(coverageRemovedSince(duty(), [voided(T - 10 * MIN)], new Date(decided))).toBe(false);
     const returned = session({
       end: T - 5 * MIN,
       closedAt: T + 45 * MIN,

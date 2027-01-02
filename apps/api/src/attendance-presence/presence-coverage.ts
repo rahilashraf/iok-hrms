@@ -214,8 +214,7 @@ function stateAt(s: CoverageSession, c: number): Exclude<CoverageSession['status
  *   punch on an OPEN or UNRESOLVED session), so its provisional coverage then no longer holds.
  * The session is judged with the state and breaks it had at `closedAt` (`stateAt`, `breaksAt`).
  * A session or break recorded after `closedAt` was not the reviewer's evidence and is never
- * considered. The caller checks that the
- * duty is not covered now.
+ * considered. The caller checks that the duty is not covered now.
  */
 export function coverageRemovedSince(
   duty: CoverageDuty,
