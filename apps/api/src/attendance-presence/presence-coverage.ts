@@ -43,6 +43,10 @@ export interface CoverageBreak {
    * recorded a return from this break, so its end is the clock-out, not a return to duty.
    */
   readonly autoClosed: boolean;
+  /** When the break start was recorded (its event's `received_at`). */
+  readonly recordedAt: number;
+  /** When its end was recorded (the BREAK_END's or auto-closing CLOCK_OUT's `received_at`). */
+  readonly endRecordedAt: number | null;
 }
 
 export interface CoverageSession {
@@ -107,20 +111,31 @@ export function lastRecordedEvidence(s: Pick<CoverageSession, 'start' | 'breaks'
  * - an open break (no end) that started at or before `t` counts;
  * - a break closed automatically by the clock-out covers break start ≤ `t` ≤ clock-out: the
  *   Person never returned from it, so a clock-out exactly at `t` does not put them back on duty.
- * `clockedOut` is whether the session is judged with its clock-out (CLOSED). Judged without it
- * (OPEN or UNRESOLVED at an earlier instant, D6), an auto-closed break was still open then.
  */
-export function onBreakAt(
-  s: Pick<CoverageSession, 'breaks'>,
-  t: number,
-  clockedOut: boolean,
-): boolean {
+export function onBreakAt(s: Pick<CoverageSession, 'breaks'>, t: number): boolean {
   return s.breaks.some((b) => {
     if (b.start > t) return false;
     if (b.end === null) return true;
-    if (b.autoClosed) return !clockedOut || t <= b.end;
-    return t < b.end;
+    return b.autoClosed ? t <= b.end : t < b.end;
   });
+}
+
+/**
+ * The session's breaks as they were recorded at instant `c` (D6): a break recorded later did not
+ * exist then, and an end recorded later (a backdated BREAK_END, or the clock-out that closed it)
+ * was not known, so the break was still open.
+ */
+function breaksAt(s: CoverageSession, c: number): CoverageSession {
+  return {
+    ...s,
+    breaks: s.breaks
+      .filter((b) => b.recordedAt <= c)
+      .map((b) =>
+        b.end !== null && (b.endRecordedAt === null || b.endRecordedAt > c)
+          ? { ...b, end: null, endRecordedAt: null, autoClosed: false }
+          : b,
+      ),
+  };
 }
 
 /**
@@ -150,7 +165,7 @@ export function sessionCovers(
       if (t > s.horizon || t > lastRecordedEvidence(s)) return false;
       break;
   }
-  return !onBreakAt(s, t, status === 'CLOSED');
+  return !onBreakAt(s, t);
 }
 
 /**
@@ -197,8 +212,9 @@ function stateAt(s: CoverageSession, c: number): Exclude<CoverageSession['status
  * - it became UNRESOLVED after `closedAt` (a forgotten clock-out);
  * - it was closed in place after `closedAt` (a backdated manual clock-out or an accepted missing
  *   punch on an OPEN or UNRESOLVED session), so its provisional coverage then no longer holds.
- * The session is judged with the state it had at `closedAt` (`stateAt`). A session written after
- * `closedAt` was not the reviewer's evidence and is never considered. The caller checks that the
+ * The session is judged with the state and breaks it had at `closedAt` (`stateAt`, `breaksAt`).
+ * A session or break recorded after `closedAt` was not the reviewer's evidence and is never
+ * considered. The caller checks that the
  * duty is not covered now.
  */
 export function coverageRemovedSince(
@@ -213,12 +229,14 @@ export function coverageRemovedSince(
     if (s.createdAt > c) return false;
     if (s.status === 'VOID') {
       return (
-        s.voidedAt !== null && s.voidedAt > c && sessionCovers(s, stateAt(s, c), t, location, c)
+        s.voidedAt !== null &&
+        s.voidedAt > c &&
+        sessionCovers(breaksAt(s, c), stateAt(s, c), t, location, c)
       );
     }
     const then = stateAt(s, c);
     if (then === s.status) return false;
-    return sessionCovers(s, then, t, location, c);
+    return sessionCovers(breaksAt(s, c), then, t, location, c);
   });
 }
 
@@ -250,7 +268,7 @@ export async function loadCoverageSessions(
       voided_at: Date | null;
       unresolved_at: Date | null;
       closed_at: Date | null;
-      breaks: { s: string; e: string | null; a: boolean }[];
+      breaks: { s: string; e: string | null; a: boolean; rs: string; re: string | null }[];
     }[]
   >`
     SELECT s.id, s.status::text AS status, s.start_at, s.end_at, s.horizon_at,
@@ -259,9 +277,14 @@ export async function loadCoverageSessions(
            coalesce((SELECT json_agg(json_build_object(
                        's', to_char(b.start_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
                        'e', to_char(b.end_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-                       'a', b.auto_closed)
+                       'a', b.auto_closed,
+                       'rs', to_char(bs.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+                       're', to_char(be.received_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
                      ORDER BY b.start_at, b.id)
-                     FROM session_breaks b WHERE b.session_id = s.id), '[]'::json) AS breaks
+                     FROM session_breaks b
+                     JOIN attendance_events bs ON bs.id = b.start_event_id
+                     LEFT JOIN attendance_events be ON be.id = b.end_event_id
+                     WHERE b.session_id = s.id), '[]'::json) AS breaks
     FROM timed_sessions s
     JOIN attendance_events es ON es.id = s.start_event_id
     LEFT JOIN kiosk_devices ds ON ds.id = es.device_id
@@ -283,6 +306,8 @@ export async function loadCoverageSessions(
       start: Date.parse(b.s),
       end: b.e === null ? null : Date.parse(b.e),
       autoClosed: b.a,
+      recordedAt: Date.parse(b.rs),
+      endRecordedAt: b.re === null ? null : Date.parse(b.re),
     })),
     createdAt: r.created_at.getTime(),
     voidedAt: r.voided_at ? r.voided_at.getTime() : null,

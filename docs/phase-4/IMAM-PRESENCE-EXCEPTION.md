@@ -45,7 +45,7 @@ A TIMED session of the same Person covers a published PRESENCE occurrence with s
   - **VOID:** never covers.
 - **D2, breaks (Owner decision 2027-01-02).** The session is not on a recorded break at _t_. A break is **start-inclusive, end-exclusive**: the Person is on break iff break start ≤ _t_ < break end. A Person whose break ends exactly at the Salah start is back on duty and is covered if every other requirement holds. An open break (no end) that started at or before _t_ still prevents coverage.
   - **Automatically closed breaks (Owner decision 2027-01-02, final).** A break that ends only because the clock-out closed it (`session_breaks.auto_closed`; its end event is the session's CLOCK_OUT, not a BREAK_END, which the database enforces) still prevents coverage at the clock-out instant: the Person is on break iff break start ≤ _t_ ≤ clock-out. An explicit return exactly at _t_ is back on duty, also when the clock-out is at the same instant; a clock-out exactly at _t_ with no active break covers. The distinction uses only this persisted flag, never matching timestamps, and needs no migration. Kiosk, manual and accepted MISSING_PUNCH clock-outs set it, a corrected clock-out moves the auto-closed end with it, and adding an explicit break end clears it.
-  - When a session is judged as it was before its clock-out was recorded (D6 re-raise), an auto-closed break was still open then: it prevents coverage at _t_ and its end is not evidence. So a backdated clock-out that closes a break open when a prompt was dismissed is not a coverage removal and does not re-raise the prompt.
+  - D6 re-raise judges a session with the breaks recorded when the prompt was closed: a break recorded later did not exist then, and an end recorded later (a backdated BREAK_END, or the clock-out that closed it) was not known, so the break was still open then. So a backdated clock-out that closes a break already open at the dismissal does not re-raise the prompt, while a backdated paper break and clock-out entered after a dismissal made while covered does (independent review of the auto-closed rule, High, fixed).
   - Break ends remain evidence for an unresolved session (D1) unchanged, and TIMED break deductions are not affected.
 - **D3, location.** _L_ is set, and the kiosk device that recorded the session's clock-in has location _L_. An unknown duty location, a manual clock-in (no device) or another location means not covered.
 - Coverage is evaluated against the duty's scheduled start, not against the window. A covered duty is never "confirmed": confirming it anyway is allowed and counted once (the one-live-confirmation index is unchanged).
@@ -64,7 +64,7 @@ A TIMED session of the same Person covers a published PRESENCE occurrence with s
 
 ## 4. Test matrix (synthetic Persons only; run locally)
 
-Unit (`presence-coverage.spec.ts`): inclusive bounds; open and provisional sessions; an unresolved session limited to its last evidence; void; breaks (start-inclusive, end-exclusive, with each boundary ±1 ms and ±1 minute, open breaks, and an unresolved session whose last evidence is a break ending exactly at the start; auto-closed breaks: closed by the clock-out exactly at the start, explicit return and clock-out at the same instant, a clock-out with no break, judged with and without the clock-out); same, other and unknown locations; multiple sessions; coverage removal since a prompt closed; a DST day.
+Unit (`presence-coverage.spec.ts`): inclusive bounds; open and provisional sessions; an unresolved session limited to its last evidence; void; breaks (start-inclusive, end-exclusive, with each boundary ±1 ms and ±1 minute, open breaks, and an unresolved session whose last evidence is a break ending exactly at the start; auto-closed breaks: closed by the clock-out exactly at the start, explicit return and clock-out at the same instant, a clock-out with no break, D6 judged with the breaks recorded at the dismissal); same, other and unknown locations; multiple sessions; coverage removal since a prompt closed; a DST day.
 
 Integration (`test/attendance-presence-coverage.int-spec.ts`):
 
@@ -104,6 +104,8 @@ Browser end-to-end (`apps/web/e2e/imam-presence.e2e.ts`, real API and production
 | Timetable: "Work location for new slots" is sent only for new cells; an existing slot keeps no location                                     | D3       |
 
 The full API integration suite (including every existing attendance, kiosk and scheduling suite) and the affected existing browser suites were rerun locally for regressions.
+
+Known limitation (pre-existing, not changed here): D6 re-raise considers only sessions whose state changed since the prompt was closed (voided, became UNRESOLVED, or closed in place). A backdated paper break over the start entered while the session is still OPEN, after a dismissal, removes coverage without re-raising until the session is closed or corrected. The case where a dismissal is made while an OPEN session covers could not be reached through the current kiosk, manual and correction APIs in integration tests (an open session cannot be corrected, and kiosk events are stamped in real time); it is covered by unit tests.
 
 ## 5. Activation runbook (each step needs Owner authorization; none performed)
 
